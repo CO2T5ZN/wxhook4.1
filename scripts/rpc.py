@@ -14,8 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from wxhook.client import GatewayClient  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ.get("WXHOOK_STORAGE",
-                                 r"\xwechat_files\wxid_example_5969\db_storage")
+STORAGE = os.environ.get("WXHOOK_STORAGE",
+                                 r"D:\xwechat_files\wxid_example_5969\db_storage")
 
 
 def main():

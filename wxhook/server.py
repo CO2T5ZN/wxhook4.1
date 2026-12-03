@@ -47,8 +47,8 @@ from .images import ImageError, VARIANTS
 from .parser import TYPE_IMAGE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ.get("WXHOOK_STORAGE",
-                                  r"\xwechat_files\wxid_example_5969\db_storage")
+STORAGE_ROOT = os.environ.get("WXHOOK_STORAGE",
+                                  r"D:\xwechat_files\wxid_example_5969\db_storage")
 RUNTIME_EXE = os.path.join(ROOT, "backup", "Weixin_4.1.12.55", "Weixin.exe")
 
 app = FastAPI(title="wxhook", version="0.1.0")

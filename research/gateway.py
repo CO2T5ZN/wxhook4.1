@@ -19,8 +19,8 @@ sys.path.insert(0, ROOT)
 from wxhook import db as dbmod  # noqa: E402
 
 DEFAULT_EXE = os.path.join(ROOT, "backup", "Weixin_4.1.12.55", "Weixin.exe")
-os.environ.get("WXHOOK_STORAGE",
-                                  r"\xwechat_files\wxid_example_5969\db_storage")
+STORAGE = os.environ.get("WXHOOK_STORAGE",
+                                  r"D:\xwechat_files\wxid_example_5969\db_storage")
 LOGS = os.path.join(ROOT, "logs")
 MAP = os.path.join(LOGS, "dbkeys_map.json")
 CMD = os.path.join(LOGS, "gateway_cmd.jsonl")

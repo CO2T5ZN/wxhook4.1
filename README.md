@@ -63,6 +63,7 @@
 
 环境要求：Windows 10/11 x64、微信 Windows 版 **4.1.12.55**（其它版本未适配，微信升级可能失效）、Python 3.10+。
 微信安装包下载：<https://github.com/cscnk52/wechat-windows-versions/releases/tag/v4.1.12.55>
+部署时设置微信数据目录（示例）：`setx WXHOOK_STORAGE "C:\xwechat_files\wxid_你的ID_数字\db_storage"`（设置后重开终端生效）
 
 ```powershell
 # 1) 登录微信后，启动连接服务（<pid> 换成微信主进程 PID，任务管理器可查）

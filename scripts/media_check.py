@@ -9,8 +9,8 @@ import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ.get("WXHOOK_STORAGE",
-                                 r"\xwechat_files\wxid_example_5969\db_storage")
+STORAGE_ROOT = os.environ.get("WXHOOK_STORAGE",
+                                 r"D:\xwechat_files\wxid_example_5969\db_storage")
 sys.path.insert(0, ROOT)
 
 VT = {"89a6fc8": "Message(基类/文件)", "89a6e38": "TextMessage", "8c2bd28": "ImageMessage"}
