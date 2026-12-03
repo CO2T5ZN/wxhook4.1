@@ -1,0 +1,49 @@
+# ---- 运行数据 / 敏感信息（密钥、消息、解密库、图片）----
+logs/
+images/
+files/
+
+# ---- 分析与临时产物 ----
+work/
+.pytest_cache/
+__pycache__/
+*.pyc
+
+# ---- 环境与外部资源（体积大 / 机器本地）----
+.venv/
+backup/
+refs/
+tools/
+third_party/
+build/
+.zcode/
+
+# ---- 测试样本 ----
+samples/
+
+# ---- 调试探针（会让微信不稳定，仅维护者本机使用，不进仓库）----
+# research/ 里除 gateway.py / gateway.js（部署需要）外都是调试与密钥扫描脚本，不进仓库
+research/*
+!research/gateway.py
+!research/gateway.js
+research/gateway_trace.jsonl
+research/gateway_events.jsonl
+
+# ---- 逆向中间产物 ----
+scripts/deepview.py
+scripts/uimap_view.py
+scripts/quote_build.py
+scripts/quote_template.py
+scripts/demo_samples.py
+scripts/crash_stack.py
+scripts/thread_stacks.py
+scripts/click_real.ps1
+scripts/click_win.ps1
+scripts/shot_full.ps1
+scripts/shot_region.ps1
+scripts/restore_updater.cmd
+scripts/xlog_decode.py
+scripts/rank_send_candidates.py
+scripts/setup_tools.sh
+scripts/setup_tools2.sh
+scripts/fetch_refs.sh

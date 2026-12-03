@@ -1,0 +1,4 @@
+LIBRARY wxhook
+EXPORTS
+    WXHOOK_Init
+    WXHOOK_Unload
