@@ -2,6 +2,8 @@
 """wxhook.server — HTTP + WebSocket 服务（FastAPI）。
 
 运行：python -m wxhook.server  （默认 127.0.0.1:8765；可用环境变量 WXHOOK_HOST/WXHOOK_PORT 修改）
+      启动时默认禁用微信升级器保护 hook 版本（WXHOOK_BLOCK_UPDATE=0 关闭；改 Program Files 下
+      文件需管理员权限，普通权限会打印失败原因不阻塞服务）
 前提：微信已登录且网关已 attach（scripts/recover.ps1 或 research/gateway.py attach:<pid>）。
 
 接口：
@@ -408,6 +410,10 @@ async def ws_messages(ws: WebSocket):
 
 def main() -> None:
     import uvicorn
+    if os.environ.get("WXHOOK_BLOCK_UPDATE", "1") != "0":   # 启动默认禁用微信升级器，保护 hook 版本
+        from .updateblock import block_update
+        for line in block_update():
+            print(f"[updateblock] {line}", flush=True)
     host = os.environ.get("WXHOOK_HOST", "127.0.0.1")
     port = int(os.environ.get("WXHOOK_PORT", "8765"))
     uvicorn.run(app, host=host, port=port)
