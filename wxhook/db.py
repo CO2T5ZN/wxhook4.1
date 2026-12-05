@@ -14,6 +14,7 @@ import sqlite3
 import struct
 import tempfile
 import time
+from pathlib import Path
 
 from Crypto.Cipher import AES
 

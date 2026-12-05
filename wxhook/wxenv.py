@@ -337,7 +337,9 @@ def kill_weixin(wait: float = 10.0) -> None:
     """强制结束所有 Weixin.exe（含子进程）：无可用密钥时重登以捕获密钥。"""
     if not weixin_processes():
         return
-    subprocess.run(["taskkill", "/F", "/T", "/IM", WEIXIN_EXE], capture_output=True, text=True)
+    # taskkill 输出为 ANSI/GBK 中文：系统开 UTF-8 locale 时 text=True 的默认解码会崩，容错处理
+    subprocess.run(["taskkill", "/F", "/T", "/IM", WEIXIN_EXE],
+                   capture_output=True, text=True, errors="replace")
     deadline = time.time() + wait
     while time.time() < deadline and weixin_processes():
         time.sleep(0.3)

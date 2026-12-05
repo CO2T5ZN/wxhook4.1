@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import db as dbmod
 
