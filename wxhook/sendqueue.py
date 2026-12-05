@@ -15,6 +15,8 @@ import itertools
 import random
 import threading
 import time
+
+_rng = random.SystemRandom()   # 限速抖动也走系统级随机源
 from typing import Callable
 
 
@@ -22,7 +24,7 @@ def next_delay(prev_chat: str | None, chat: str,
                same: tuple[float, float] = (1.0, 2.0),
                cross: tuple[float, float] = (3.0, 4.0)) -> float:
     """与上一条消息之间的间隔：同会话 1~2 秒随机，跨会话 3~4 秒随机。"""
-    return random.uniform(*same) if prev_chat == chat else random.uniform(*cross)
+    return _rng.uniform(*same) if prev_chat == chat else _rng.uniform(*cross)
 
 
 class SendQueue:

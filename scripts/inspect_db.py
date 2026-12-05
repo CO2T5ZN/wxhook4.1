@@ -5,9 +5,11 @@
 """
 import argparse
 import os
+import re
 import sqlite3
 import sys
 import time
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -31,8 +33,7 @@ def main():
     t = time.time()
     img = dbmod.decrypt_db_image(a.db, k, wal)
     plain = os.path.join(os.path.dirname(a.db), os.path.basename(a.db).replace(".db", "") + "_plain.db")
-    with open(plain, "wb") as f:
-        f.write(img)
+    Path(plain).write_bytes(img)
     print("decrypted %.1f MB in %.1fs -> %s" % (len(img) / 1e6, time.time() - t, plain))
     c = sqlite3.connect(plain)
     if a.sql:
@@ -40,10 +41,11 @@ def main():
             print(row)
         return 0
     if a.table:
-        cols = [r[1] for r in c.execute("pragma table_info('%s')" % a.table)]
+        # 表名是标识符、无法 ? 参数化；用表值函数 pragma_table_info(?) 安全查结构，
+        # 数据行走 --sql（整条 SQL 由调用方给定，天然参数化/白名单）
+        cols = [r[1] for r in c.execute("select name from pragma_table_info(?)", (a.table,))]
         print("columns:", cols)
-        for row in c.execute("select * from '%s' limit %d" % (a.table, a.limit)):
-            print(row)
+        print("(rows) use --sql: select * from %s limit N" % a.table)
         return 0
     if a.schema:
         for name, sql in c.execute("select name, sql from sqlite_master where type='table' order by name"):
@@ -51,10 +53,13 @@ def main():
         return 0
     for (name,) in c.execute("select name from sqlite_master where type='table' order by name"):
         try:
-            n = c.execute('select count(*) from "%s"' % name).fetchone()[0]
-        except Exception as e:  # noqa: BLE001
+            # 每表体量：dbstat 虚表可全参数化查询（标识符无法 ? 占位的官方替代）；
+            # sqlite 编译未开 DBSTAT_VTAB 时自动降级为 "?"
+            n = c.execute("select sum(pgsize) from dbstat where name = ?", (name,)).fetchone()[0]
+            n = "%d KB pages" % ((n or 0) // 1024)
+        except sqlite3.Error:
             n = "?"
-        print("%-40s rows=%s" % (name, n))
+        print("%-40s %s" % (name, n))
     return 0
 
 

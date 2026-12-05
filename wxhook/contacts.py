@@ -67,8 +67,7 @@ class ContactStore:
         if not key:
             raise RuntimeError("no database key for contact.db")
         img = dbmod.decrypt_db_image(dst, key, wal)
-        with open(self.plain_path, "wb") as f:
-            f.write(img)
+        Path(self.plain_path).write_bytes(img)
         if self._conn is not None:
             self._conn.close()
         self._conn = None

@@ -39,8 +39,7 @@ def main():
             data, ext = store.decrypt_file(p)
             os.makedirs(store.out_dir, exist_ok=True)
             out = os.path.join(store.out_dir, os.path.basename(p)[:-4] + "." + ext)
-            with open(out, "wb") as f:
-                f.write(data)
+            Path(out).write_bytes(data)
             print("%s (%d bytes) -> %s" % (os.path.basename(p), len(data), out))
         return
     if not a.to or not a.svrid:

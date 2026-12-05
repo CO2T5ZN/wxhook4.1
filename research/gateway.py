@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import frida
 
@@ -102,8 +103,7 @@ def main():
     if not keymap:
         keymap = _valid_keys(os.path.join(LOGS, "dbkeys_map.json"), db_pages)
         if keymap:
-            with open(map_path, "w", encoding="utf-8") as f:
-                json.dump(keymap, f, indent=2)
+            Path(map_path).write_text(json.dumps(keymap, indent=2), encoding="utf-8")
             print("migrated %d legacy keys -> %s" % (len(keymap), map_path), flush=True)
     solved = set(keymap)
     need_capture = not solved        # 没有可用密钥 -> 杀微信重新登录捕获
@@ -158,8 +158,7 @@ def main():
                 if dbmod.verify_key(page1, kb):
                     solved.add(rel)
                     keymap[rel] = dict(key=p["key"], src=p.get("src"), ts=wall)
-                    with open(map_path, "w", encoding="utf-8") as f:
-                        json.dump(keymap, f, indent=2)
+                    Path(map_path).write_text(json.dumps(keymap, indent=2), encoding="utf-8")
                     print("[%s] KEY %s %s" % (wall, rel, p["key"]), flush=True)
             return
         if p.get("t") == "msg":
@@ -181,8 +180,7 @@ def main():
     script.load()
     if login_after_load:
         wxenv.click_login(pid, timeout=90)
-    with open(os.path.join(LOGS, "gateway.pid"), "w") as f:
-        f.write(str(pid))
+    Path(LOGS, "gateway.pid").write_text(str(pid))
     print("loaded; waiting for hooks...", flush=True)
     pos = os.path.getsize(CMD) if os.path.exists(CMD) else 0
     t0 = time.time()

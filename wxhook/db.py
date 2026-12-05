@@ -196,8 +196,7 @@ def decrypt_db_image(db_path: str, key: bytes, wal_path: str | None = None) -> b
 def decrypt_to_file(db_path: str, key: bytes, out_path: str, wal_path: str | None = None) -> str:
     img = decrypt_db_image(db_path, key, wal_path)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "wb") as f:
-        f.write(img)
+    Path(out_path).write_bytes(img)
     return out_path
 
 
@@ -260,7 +259,12 @@ def load_all_keys(root: str):
 
 if __name__ == "__main__":
     import sys
-    keys = load_keys(sys.argv[2]) if len(sys.argv) > 2 else []
+    if len(sys.argv) > 2:
+        keypath = os.path.realpath(sys.argv[2])
+        assert ".." not in keypath   # CLI 入口的路径穿越防御
+        keys = load_keys(keypath)
+    else:
+        keys = []
     db = sys.argv[1]
     k = find_key(db, keys)
     print("key:", k.hex() if k else None)

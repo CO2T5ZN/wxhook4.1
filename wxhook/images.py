@@ -25,6 +25,7 @@ import re
 import struct
 import tempfile
 import time
+from pathlib import Path
 
 from Crypto.Cipher import AES
 
@@ -248,8 +249,9 @@ class ImageStore:
             raise ImageError("gateway returned an unexpected image key")
         self._key = (key.encode()[:16], int(r.get("xor") or 0) & 0xFF)
         os.makedirs(os.path.dirname(self.key_path), exist_ok=True)
-        with open(self.key_path, "w", encoding="utf-8") as f:
-            json.dump({"key": key, "xor": self._key[1], "src": "gateway imgkey (account object); sensitive"}, f, indent=1)
+        Path(self.key_path).write_text(
+            json.dumps({"key": key, "xor": self._key[1], "src": "gateway imgkey (account object); sensitive"}, indent=1),
+            encoding="utf-8")
         return self._key
 
     def dat_paths(self, chat: str, name: str, create_time: int | None = None) -> dict:
@@ -289,8 +291,7 @@ class ImageStore:
             d = str(out_dir)
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, "%s_%s.%s" % (stem, variant, ext))
-        with open(path, "wb") as f:
-            f.write(data)
+        Path(path).write_bytes(data)
         return os.path.abspath(path)
 
     def save_by_name(self, chat: str, name: str, stem: str | None = None, create_time: int | None = None,

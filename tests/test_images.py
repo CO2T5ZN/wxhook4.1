@@ -3,6 +3,7 @@
 import hashlib
 import os
 import struct
+from pathlib import Path
 
 import pytest
 from Crypto.Cipher import AES
@@ -93,8 +94,7 @@ def test_store_save_by_name(tmp_path):
     img_dir = os.path.join(attach_dir(storage_root, "filehelper"), "2026-12", "Img")
     os.makedirs(img_dir)
     for suffix, content in (("", make_dat(plain)), ("_h", make_dat(plain)), ("_t", make_dat(b"\xff\xd8\xff" + bytes(1500), aes_size=1503))):
-        with open(os.path.join(img_dir, name + suffix + ".dat"), "wb") as f:
-            f.write(content)
+        Path(img_dir, name + suffix + ".dat").write_bytes(content)
     logs = tmp_path / "logs"
     logs.mkdir()
     # 密钥串是 32 个十六进制字符，前 16 个才是 AES 密钥
@@ -119,8 +119,7 @@ def test_save_out_dir(tmp_path):
     img_dir = os.path.join(attach_dir(storage_root, "filehelper"), "2026-12", "Img")
     os.makedirs(img_dir)
     thumb = make_dat(bytes([0xff, 0xd8, 0xff]) + bytes(1500), aes_size=1503)
-    with open(os.path.join(img_dir, name + "_t.dat"), "wb") as f:
-        f.write(thumb)
+    Path(img_dir, name + "_t.dat").write_bytes(thumb)
     logs = tmp_path / "logs"
     logs.mkdir()
     (logs / "imgkey.json").write_text('{"key": "%s", "xor": %d}' % (KEY16.decode() * 2, XOR), encoding="utf-8")
@@ -139,10 +138,8 @@ def test_store_prefers_common_format_over_wxgf(tmp_path):
     name = "ef" * 16
     img_dir = os.path.join(attach_dir(storage_root, "filehelper"), "2026-12", "Img")
     os.makedirs(img_dir)
-    with open(os.path.join(img_dir, name + ".dat"), "wb") as f:
-        f.write(make_dat(b"wxgf\x00\x01" + bytes(2000)))
-    with open(os.path.join(img_dir, name + "_t.dat"), "wb") as f:
-        f.write(make_dat(b"\xff\xd8\xff" + bytes(900), aes_size=903))
+    Path(img_dir, name + ".dat").write_bytes(make_dat(b"wxgf\x00\x01" + bytes(2000)))
+    Path(img_dir, name + "_t.dat").write_bytes(make_dat(b"\xff\xd8\xff" + bytes(900), aes_size=903))
     logs = tmp_path / "logs"
     logs.mkdir()
     # 密钥串是 32 个十六进制字符，前 16 个才是 AES 密钥
