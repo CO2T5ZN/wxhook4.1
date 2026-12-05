@@ -156,6 +156,7 @@ MessageInfo (vt 0x88F5F18, 0x2E0 字节，按值放在 vector 里)
   - **16:42 复验通过（用户确认）**：收图补发正常（新图 22 KB 中图落地）；同时浏览图片会话，微信原生批量下载 5 张旧图中图，不再冲突崩溃。
   - **文件消息同理（12-03 17:10）**：接收默认不落盘（事件带文件名/大小/CDN）。按需 `POST /api/file/save {to, svrid, out_dir?}`：定位微信文件缓存 `msgile\<年-月>\`（明文，不加密）里已下载的文件，拷到指定目录返回路径；原始文件名 + 重名自动 (N)；缓存没有 → 404（提示界面点一次下载）。`wxhook/files.py` + `client.fetch_file` + `scripts/file_save.py`。
   - **发送队列与限速（12-03 17:40 上线）**：所有发送（text/file/image/quote，HTTP 与 Python 客户端）不再直发，进入 `wxhook/sendqueue.py` 的全局 FIFO 队列，单派发线程逐条发送。限速：与上一条同会话随机 1~2 秒、跨会话随机 3~4 秒，间隔从上一条发送完成时刻起算，每条入队后只摇一次随机数（避免轮询重摇）；队列第一条立即发。HTTP 返回 `{"id","position"}`，`GET /api/queue[?id=]` 查状态（queued/running/sent/failed+error）；失败不重试、不影响后续。CLI `send_check.py` 也走队列（其 6 秒核对窗口足够）。已知行为：队列为空且限速窗口已过时，新消息立即发（不追溯延迟）。实测：同会话两条间隔 1.7 秒、三条全部入库（filehelper 2 条 + 测试群 1 条）。
+  - **队列持久化（12-05 上线）**：server 进程（`GatewayClient(persist_queue=True)`）的条目与状态变化实时镜像到 `logs/send_queue.db`（SQLite，WAL；表结构见 `sendqueue.py` 的 `_SCHEMA`），`GatewayClient.queue()` 里 `restore()` 接回上次没发完的条目。语义：`queued` 按原顺序继续发；`running`（上次退出时正发到一半）结果未知，**不自动重发**，标 `failed` 并在 error 里写明（`interrupted: …`），要重发由调用方重新入队；重启前的条目仍可 `GET /api/queue?id=` 查到（内存里没有就回查库）；流水号接续不撞主键。只有 server 落盘，脚本 / `send_check.py` 用内存队列不碰库。**同一时间只允许一个进程持有队列库**（`send_queue.db.lock` 上 1 字节区间锁，持有者退出时系统自动释放）：第二个 server 的发送与 `/api/queue` 返回 503 并提示按端口查 PID——即"新旧两个 server 同时听 8765"的防护，避免两个进程各把积压消息发一遍。实测：25 个测试通过（含子进程强杀恢复、独占锁）；真实 `GatewayClient` 双进程验证（底层 `call` 换成假实现，未发真实消息）——A 进程第 2 条发送途中 `os._exit`，B 进程 restore 后第 3 条自动发出、第 2 条标 failed、无重发，新入队流水号接续到 s000004；独立端口的真实 server 双实例验证 503 → 持有者退出后接管。
   - **对外语义（12-03 16:55 定稿）**：收到图片默认**不落盘**（WS 消息事件带 CDN 信息）；网关自动补发的中图只填微信内部缓存。按需保存 `POST /api/image/save {to, svrid, variant?, wait?, out_dir?}`：给 `out_dir` 直接存那个目录（不套会话子目录，文件名 `<svrid>_<变体>.<扩展名>`），不给存 `images/<会话>/`。自动落盘改为 opt-in：`POST /api/image/config {autosave: true}`（`IMAGE_AUTOSAVE` 默认 False，WS 工作线程只在开启时入队）。
   - 运维教训：venv 的 python.exe 是跳板，任务管理器里每个服务显示为两个进程（父子），不是重复实例；但 Windows 允许同一端口重复绑定，杀旧进程要用 taskkill //F 并以 netstat 核实只有一个 LISTENING——本机曾新旧两个 server 同时听 8765，请求随机落到旧代码（out_dir 时灵时不灵的真凶）。
   - 教训汇总：`opts` 是 `{int32; std::wstring; std::wstring}`（0x48 字节，内联 cap 7，构造 0x97E20），按窄字符串填必崩；收图路径对象不能直接发 level 2（缺子对象必崩）；同一条消息同时发两个任务（1+2）也是崩溃形态；`Memory.protect`+`writeByteArray` 生成的 shellcode 页不可执行（要 `Memory.patchCode`）。
@@ -175,14 +176,13 @@ MessageInfo (vt 0x88F5F18, 0x2E0 字节，按值放在 vector 里)
 ## 四、目录结构
 
 ```
-wxhook/            Python 包：db.py（密钥/快照/解密）、messages.py（消息库读取）、contacts.py、parser.py、client.py（网关 RPC + 事件流 + send_text/send_file/send_image/send_quote）、server.py、offsets.py
+wxhook/            Python 包：db.py（密钥/快照/解密）、messages.py（消息库读取）、contacts.py、parser.py、client.py（网关 RPC + 事件流 + send_text/send_file/send_image/send_quote）、sendqueue.py（发送队列 / 限速 / SQLite 持久化）、updateblock.py（禁用升级器）、server.py、offsets.py
 research/          gateway.py + gateway.js（生产网关）、livetrace.js（调试探针）、uimap.js（界面发送链探针）、quotebuild.js（引用探针，带异常回溯）、dlreq.js / dltrace.js（图片下载探针）、sethooks.py、其它历史脚本
 scripts/           ws_watch.py（实时打印 WS 推送）、send_check.py（发送并核对，含引用）、media_check.py（只构造不发送）、quote_build.py / quote_template.py（引用探针客户端）、demo_samples.py、deepview.py、
                    uimap_view.py、callwalk.py（调用图）、wxpe.py、sigport.py、thread_stacks.py、recover.ps1、click_real.ps1、list_windows.ps1
-core/              C++ hook DLL 骨架（可编译，未迁移功能）
-tests/             20 个测试通过（含 test_images.py）
-samples/           测试用的小文件（hello_wxhook.txt、wxhook_test.png、测试文件-wxhook.txt）
-logs/              gateway_events.jsonl（消息事件）、gateway_trace.jsonl、dbkeys*.json（**敏感**）
+tests/             25 个测试通过（含 test_images.py、test_sendqueue.py 的持久化 / 子进程强杀恢复）
+samples/           测试用的小文件（hello_wxhook.txt、wxhook_test.png、测试文件-wxhook.txt）；本机当前没有这个目录
+logs/              gateway_events.jsonl（消息事件）、gateway_trace.jsonl、dbkeys*.json（**敏感**）、send_queue.db（发送队列镜像，同目录的 .lock 是进程独占锁）
 work/              cache/*_plain.db（**敏感**）、callgraph.npz
 ```
 
@@ -194,6 +194,17 @@ work/              cache/*_plain.db（**敏感**）、callgraph.npz
 2. 小优化：`send_quote` 传 svrid 时每次都重新解密消息库（约 10 秒），可以按库文件 mtime 缓存 `MessageStore.refresh()`。本机发出的消息在 `ProcessOne` 处 `svrid` 还是 0，想要服务器 ID 得回查库。
 3. 可选：本机发出的图片补 CDN 地址（后置 hook，流水线生成 `<img>` XML 之后）；修 WAL 读取（帧 salt 不匹配），让数据库回退路径看到未检查点的数据。
 4. ~~把网关逻辑迁移到 C++ DLL（`core/`），脱离 Frida。~~ **已放弃（12-05）**：微信有主动 hook 防护（DR 反调试 fail-fast、OVERLAPPED pipe I/O 干扰、卸载崩），自研 hook 全部被秒杀；frida + gateway.js 是稳定基座。实测结论见第六节；完整代码留存于 feat/cpp-migration 分支。
+
+## 六、C++ 迁移实测结论（2026-12-05，feat/cpp-migration 分支）
+"下一步 4（网关迁 C++）"尝试了一天，**结论：微信 4.1.12.55 有主动 hook 防护，自研 C++ hook（MinHook/VEH/DR）均被检测后 fail-fast，已放弃**。五个实测问题与对策：
+1. **MinHook detour 签名**：detour 必须用 8 参数全透传——ProcessOne/RecvForSync 真实参数个数未知（只确认 r8），4 参数 detour 调原函数丢栈参数 → 微信退出。调用方压的栈参数就在 detour 栈帧上方，8 个全覆盖且无害。
+2. **DR 硬件断点反调试**：DR0-3 布上后（89~144 线程全覆盖），微信检测线程主动 `__fastfail`（ucrtbase+0x11858, 0xc0000409，注入后 32ms~数秒秒死）。frida 的 inline hook 不碰 DR 所以稳定。**结论：目标有 DR 反调试，硬件断点方案不可行。**
+3. **hook 回调禁堆禁锁**：断点/回调恰在微信"持堆锁加密"路径触发，回调里 std::set/string/deque（堆分配+锁）死锁微信 → 三态 CAS 零分配捕获槽（EMPTY→WRITING→PENDING，CAS 占槽跳过非空，泵按 seq 排序消费）。
+4. **OVERLAPPED pipe I/O 被干扰**：微信进程内 OVERLAPPED WriteFile"完成"但数据不进管道、完成通知也不触发（同句柄读挂起时写也挂起）；同步文件 I/O（写诊断日志）不受影响。**DLL↔宿主通信改用文件队列（gateway_cmd/result/events.jsonl，与 gateway.js/client.py 同协议），文件 I/O 100% 可靠。**
+5. **DLL 永不卸载**：unload 后微信线程仍停在 trampoline/detour（崩溃模块名 `wxhook.dll_unloaded`，0xc0000005）。**注入后 DLL 常驻微信进程生命期。**
+6. 其它：GetThreadContext 的 CONTEXT 需 16 对齐；异步 ReadFile/WriteFile 的传输量参数须传 NULL；wprintf/cout 与 printf 混用会致 stdout 定向冲突静默丢输出。
+
+产物（只在 `feat/cpp-migration` 分支，不合并）：`core/`（offsets.h 布局常量、wxmem 安全读写、hooks.cpp 8 参数透传+零分配槽、send.cpp 四类发送配方+imgkey）、`injector/`、`server/`（文件协议宿主）。**若将来重启此方向：先逆向 wcprobe.dll（LoadedModule 里唯一可疑的检测模块）确认检测原理，再决定 hook 隐蔽方案。**
 
 ## 七、已知现象：API 发送后微信弹"发送失败"提示条（消息实际发送成功）
 **现象**：仅通过 API（sendobj 路径）发送时，微信 UI 弹黑色半透明 toast"发送失败"（约 2 秒消失）；手动发送不弹。**消息实际发送成功**（服务器正常分配 server_id、解密库 status=2）。
