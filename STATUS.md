@@ -193,4 +193,9 @@ work/              cache/*_plain.db（**敏感**）、callgraph.npz
 1. 可选：被引用消息本身是引用消息 / 小程序 / 链接等 appmsg（49/57、49/135、49/33、49/36）时，分类器走 0x38C92F0 / 0x38C9EC0 等专门分支，产出的 `<refermsg>` 形态还没和界面对比过。
 2. 小优化：`send_quote` 传 svrid 时每次都重新解密消息库（约 10 秒），可以按库文件 mtime 缓存 `MessageStore.refresh()`。本机发出的消息在 `ProcessOne` 处 `svrid` 还是 0，想要服务器 ID 得回查库。
 3. 可选：本机发出的图片补 CDN 地址（后置 hook，流水线生成 `<img>` XML 之后）；修 WAL 读取（帧 salt 不匹配），让数据库回退路径看到未检查点的数据。
-4. 把网关逻辑迁移到 C++ DLL（`core/`），脱离 Frida。发送配方已经是文本 / 文件 / 图片 / 引用四份"工厂 + 字段表"，适合直接写成 C++。
+4. ~~把网关逻辑迁移到 C++ DLL（`core/`），脱离 Frida。~~ **已放弃（12-05）**：微信有主动 hook 防护（DR 反调试 fail-fast、OVERLAPPED pipe I/O 干扰、卸载崩），自研 hook 全部被秒杀；frida + gateway.js 是稳定基座。实测结论见第六节；完整代码留存于 feat/cpp-migration 分支。
+
+## 七、已知现象：API 发送后微信弹"发送失败"提示条（消息实际发送成功）
+**现象**：仅通过 API（sendobj 路径）发送时，微信 UI 弹黑色半透明 toast"发送失败"（约 2 秒消失）；手动发送不弹。**消息实际发送成功**（服务器正常分配 server_id、解密库 status=2）。
+**根因**：sendobj 走的是 `send_message(list, params)` 内部发送入口，params 的回调参数 C 为 0x40 空对象（无虚表，gateway.js 原始配方即如此）；发送任务完成后 UI 层取结果回调失败/缺失 → 误判"发送失败"弹 toast。DB 层（status=2 + server_id 正常）不受影响。
+**修复方向**：逆向 `create_param2 (0xE960)` 的 A/B/C 三回调参数语义，补齐 C 的正确构造（或对齐界面发送路径的完整 params）。当前可忽略：消息可靠性不受影响，仅为 UI 提示误报。
