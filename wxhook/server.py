@@ -37,7 +37,7 @@ from typing import Optional, Union
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import db as dbmod
 from . import wxenv
@@ -48,7 +48,27 @@ from .parser import TYPE_IMAGE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-app = FastAPI(title="wxhook", version="0.1.0")
+TAGS_METADATA = [
+    {"name": "运行状态", "description": "微信主进程 / 数据目录 / 数据库密钥 / 网关状态。"},
+    {"name": "通讯录", "description": "联系人与群聊查询（读本地解密库，需要数据库密钥）。"},
+    {"name": "消息发送", "description": "发文本 / 文件 / 图片 / 引用回复。全部进入全局发送队列并自动限速"
+     "（同会话连续发随机间隔 1~2 秒、跨会话 3~4 秒），入队即返回排队号 `{id, position}`，"
+     "发送结果用「发送队列」接口查询。`to` 统一填会话 ID：私聊为对方 wxid，群聊为 `xxx@chatroom`。"},
+    {"name": "发送队列", "description": "查询发送队列：排队中 / 发送中 / 已发 / 失败（含原因）。"},
+    {"name": "图片", "description": "按需保存或直接获取图片（微信私有 wxgf 自动转 jpg），以及收图自动补下载中图、自动落盘开关。"},
+    {"name": "文件", "description": "按需保存文件消息（仅微信里已下载过的文件，明文缓存）。"},
+]
+
+app = FastAPI(
+    title="wxhook — 微信消息收发接口",
+    version="0.1.0",
+    description="微信 Windows **4.1.12.55** 的纯 hook 消息收发接口：HTTP 发送、WebSocket 实时接收。\n\n"
+                "- 消息收发由微信自身完成，不模拟点击、不做屏幕识别。\n"
+                "- 发送全部进入全局队列并自动限速，入队即返回排队号，结果用 `/api/queue` 查询。\n"
+                "- 实时接收走 WebSocket **`/ws/messages`**（推送解析后的收发消息事件，不在下方 HTTP 接口列表中）。\n"
+                "- 前提：微信已登录且网关已 attach（`research/gateway.py`）。读本地库的接口（通讯录 / 按需保存）需要数据库密钥。",
+    openapi_tags=TAGS_METADATA,
+)
 _client: Optional[GatewayClient] = None
 _storage: Optional[str] = None
 _lock = threading.Lock()
@@ -75,45 +95,45 @@ def get_client() -> GatewayClient:
 
 
 class SendTextRequest(BaseModel):
-    to: str
-    text: str
-    at: Optional[list] = None
-    allow_group: bool = True   # 群聊发送已于 2026-12-02 用极简 hook 配置验证通过
+    to: str = Field(..., description="会话 ID：私聊填对方 wxid，群聊填 xxx@chatroom")
+    text: str = Field(..., description="文本正文")
+    at: Optional[list] = Field(None, description="要 @ 的群成员 wxid 列表（仅群聊有意义）")
+    allow_group: bool = Field(True, description="是否允许群聊发送；False 时向群发送会报错")
 
 
 class SendMediaRequest(BaseModel):
-    to: str
-    path: str                   # 本地文件的完整路径
-    name: Optional[str] = None  # 显示的文件名（默认取路径末段）
-    allow_group: bool = True
+    to: str = Field(..., description="会话 ID：私聊填对方 wxid，群聊填 xxx@chatroom")
+    path: str = Field(..., description="本地文件的完整路径")
+    name: Optional[str] = Field(None, description="显示的文件名，默认取路径末段")
+    allow_group: bool = Field(True, description="是否允许群聊发送；False 时向群发送会报错")
 
 
 class SendQuoteRequest(BaseModel):
-    to: str
-    text: str                   # 回复正文
-    refer: Union[dict, str, int]   # 被引用消息：svrid（查本地库）/ WS 事件字典 / 自备字段字典
-    allow_group: bool = True
+    to: str = Field(..., description="会话 ID：私聊填对方 wxid，群聊填 xxx@chatroom")
+    text: str = Field(..., description="回复正文")
+    refer: Union[dict, str, int] = Field(..., description="被引用消息：svrid（自动查本地库）/ WS 事件字典 / "
+                                                          "自备字段字典（至少含 svrid、sender、content、create_s、source）")
+    allow_group: bool = Field(True, description="是否允许群聊发送；False 时向群发送会报错")
 
 
 class ImageSaveRequest(BaseModel):
-    to: str
-    svrid: Union[str, int]      # 图片消息的服务器 ID
-    variant: str = "best"       # best | hd | mid | thumb | all
-    wait: float = 0.0           # 消息还没写进解密副本 / 图片还没下载时最多等多少秒
-    out_dir: Optional[str] = None   # 保存目录；不给存 images/<会话>/，给了存自己指定的目录
+    to: str = Field(..., description="会话 ID：私聊填对方 wxid，群聊填 xxx@chatroom")
+    svrid: Union[str, int] = Field(..., description="图片消息的服务器 ID（接收事件里的 svrid）")
+    variant: str = Field("best", description="清晰度：best 自动选最佳 / hd 高清 / mid 中图 / thumb 缩略图 / all 全部变体")
+    wait: float = Field(0.0, description="消息还没写进解密副本 / 图片还没下载时最多等待的秒数")
+    out_dir: Optional[str] = Field(None, description="保存目录；不给存 images/<会话>/，给了直接存该目录（文件名 <svrid>_<变体>.<扩展名>）")
 
 
 class FileSaveRequest(BaseModel):
-    to: str
-    svrid: Union[str, int]      # 文件消息的服务器 ID
-    out_dir: Optional[str] = None   # 保存目录；不给存 files/<会话>/，给了存自己指定的目录
-    wait: float = 0.0           # 消息还没写进解密副本时最多等多少秒
+    to: str = Field(..., description="会话 ID：私聊填对方 wxid，群聊填 xxx@chatroom")
+    svrid: Union[str, int] = Field(..., description="文件消息的服务器 ID（接收事件里的 svrid）")
+    out_dir: Optional[str] = Field(None, description="保存目录；不给存 files/<会话>/，给了直接存该目录（保留原始文件名，重名自动加 (N)）")
+    wait: float = Field(0.0, description="消息还没写进解密副本时最多等待的秒数")
 
 
 class ImageConfigRequest(BaseModel):
-    auto: int = 1               # 0 只留微信自下的缩略图；1 收到图片就自动补发中图下载（默认开）。
-                                # 实现走完整 wrapper 链（0x17BAD10 → 0xA66580 构建完整 MessageInfo 后发 level 2 请求），见 STATUS.md 3.6。
-    autosave: Optional[bool] = None   # 收到图片是否自动保存到 images/<会话>/（默认关，按需用 /api/image/save）
+    auto: int = Field(1, description="收图自动补下载：0 只留微信自下的缩略图；1 收到图片自动补发中图下载（默认开）")
+    autosave: Optional[bool] = Field(None, description="收到图片是否自动保存到 images/<会话>/（默认关；不传则保持原值）")
 
 
 IMAGE_WAIT = 45.0       # WS 推送后为收到图片等待的上限（秒）
@@ -178,8 +198,13 @@ def _start_image_worker():
         _img_thread.start()
 
 
-@app.get("/api/status")
+@app.get("/api/status", tags=["运行状态"], summary="运行状态",
+         response_description="微信进程 / 数据目录 / 密钥 / 网关状态")
 def status():
+    """返回微信主进程 PID、数据目录、数据库密钥进度（已解出/总数）、网关结果文件是否存在、当前 wxid 与适配版本。
+
+    数据目录读不到时 `storage_error` 给出设置环境变量 `WXHOOK_STORAGE` 的引导（此接口本身仍返回 200）。
+    """
     logs = os.path.join(ROOT, "logs")
     storage = storage_err = None
     try:
@@ -200,45 +225,57 @@ def status():
             "db_keys": f"{solved}/{total}", "self_wxid": self_wxid, "dll_version": "4.1.12.55"}
 
 
-@app.get("/api/contacts")
-def contacts(query: str = Query("")):
+@app.get("/api/contacts", tags=["通讯录"], summary="联系人查询",
+         response_description="联系人列表与数量")
+def contacts(query: str = Query("", description="过滤关键字（wxid / 昵称 / 备注），空则返回全部")):
+    """按 wxid / 昵称 / 备注模糊过滤联系人；`query` 为空返回全部。读本地解密库，需要数据库密钥。"""
     c = get_client()
     lst = c.contacts.find(query) if query else c.contacts.contacts()
     return {"count": len(lst), "contacts": [ct.to_dict() for ct in lst]}
 
 
-@app.get("/api/chatrooms")
+@app.get("/api/chatrooms", tags=["通讯录"], summary="群列表及成员",
+         response_description="群聊列表（含成员）")
 def chatrooms():
+    """返回所有群聊及其成员。读本地解密库，需要数据库密钥。"""
     return {"count": 0, "chatrooms": [r.to_dict() for r in get_client().contacts.chatrooms(with_members=True)]}
 
 
-@app.post("/api/send/text")
+@app.post("/api/send/text", tags=["消息发送"], summary="发送文本",
+          response_description="排队号 {ok, queued, id, position}")
 def send_text(req: SendTextRequest):
-    """发送文本（进入全局发送队列）：入队即返回 {"id", "position"}，发送结果用 GET /api/queue?id= 查询。"""
+    """发送文本（私聊 / 群聊，可 @ 指定成员）。进入全局发送队列并自动限速，入队即返回 `{id, position}`；发送结果用 `GET /api/queue?id=` 查询。"""
     return {"ok": True, "queued": True, **get_client().send_text(req.to, req.text, req.at, allow_group=req.allow_group)}
 
 
-@app.post("/api/send/file")
+@app.post("/api/send/file", tags=["消息发送"], summary="发送文件",
+          response_description="排队号 {ok, queued, id, position}")
 def send_file(req: SendMediaRequest):
-    """发送文件（进入全局发送队列）：入队即返回 {"id", "position"}。"""
+    """发送本地文件（私聊 / 群聊，支持中文文件名）。进入全局发送队列，入队即返回 `{id, position}`；上传 CDN 由微信自身完成。"""
     return {"ok": True, "queued": True, **get_client().send_file(req.to, req.path, req.name, allow_group=req.allow_group)}
 
 
-@app.post("/api/send/image")
+@app.post("/api/send/image", tags=["消息发送"], summary="发送图片",
+          response_description="排队号 {ok, queued, id, position}")
 def send_image(req: SendMediaRequest):
-    """发送图片（进入全局发送队列）：入队即返回 {"id", "position"}。"""
+    """发送本地图片（私聊 / 群聊）。进入全局发送队列，入队即返回 `{id, position}`；缩略 / 压缩 / 上传由微信自身完成。"""
     return {"ok": True, "queued": True, **get_client().send_image(req.to, req.path, req.name, allow_group=req.allow_group)}
 
 
-@app.post("/api/send/quote")
+@app.post("/api/send/quote", tags=["消息发送"], summary="发送引用回复",
+          response_description="排队号 {ok, queued, id, position}")
 def send_quote(req: SendQuoteRequest):
-    """发引用回复（进入全局发送队列）：入队即返回 {"id", "position"}。"""
+    """发引用回复（引用任意一条消息回复，文本 / 图片 / 文件都能引用）。进入全局发送队列，入队即返回 `{id, position}`。
+
+    `refer` 只需被引用消息的 svrid（自动查本地库补齐），也可传 WS 事件字典或自备字段字典。
+    """
     return {"ok": True, "queued": True, **get_client().send_quote(req.to, req.text, req.refer, allow_group=req.allow_group)}
 
 
-@app.get("/api/queue")
-def queue_status(id: str = Query(None)):
-    """查询发送队列：?id= 查单条（state: queued/running/sent/failed，失败带 error），不带 id 看全队列。"""
+@app.get("/api/queue", tags=["发送队列"], summary="查询发送队列",
+         response_description="单条状态或全队列快照")
+def queue_status(id: str = Query(None, description="排队号；带上查单条，不带看全队列")):
+    """查询发送队列：带 `id` 查单条（state：queued 排队中 / running 发送中 / sent 已发 / failed 失败，失败带 error），不带 `id` 看全队列。"""
     c = get_client()
     if id:
         item = c.queue().get(id)
@@ -259,11 +296,12 @@ def _save_image(to: str, svrid, variant: str, wait: float, out_dir: Optional[str
         raise HTTPException(status_code=409, detail=str(e)) from e
 
 
-@app.post("/api/file/save")
+@app.post("/api/file/save", tags=["文件"], summary="按需保存文件",
+          response_description="保存结果 {ok, file:{path, name, size, …}}")
 def save_file(req: FileSaveRequest):
     """按需保存文件消息：定位微信缓存里已下载的文件，拷贝到指定目录并返回路径。
 
-    文件默认不落盘（只有事件推送）；缓存里没有时返回 404（提示先在界面上点一次下载）。
+    文件默认不落盘（只有事件推送）；仅支持微信里已下载过的文件，缓存里没有时返回 404（提示先在界面上点一次下载）。
     """
     try:
         return {"ok": True, "file": get_client().fetch_file(req.to, req.svrid, req.out_dir, req.wait)}
@@ -273,8 +311,13 @@ def save_file(req: FileSaveRequest):
         raise HTTPException(status_code=409, detail=str(e)) from e
 
 
-@app.post("/api/image/save")
+@app.post("/api/image/save", tags=["图片"], summary="按需保存图片",
+          response_description="保存结果 {ok, images:[{path, variant, format, size, md5, …}]}")
 def save_image(req: ImageSaveRequest):
+    """把一条图片消息解密保存成普通图片文件，返回本地路径（微信私有 wxgf 格式自动转 jpg）。
+
+    清晰度可选 best / hd / mid / thumb / all；给 `out_dir` 直接存该目录，不给存 `images/<会话>/`。
+    """
     return {"ok": True, "images": _save_image(req.to, req.svrid, req.variant, req.wait, req.out_dir)}
 
 
@@ -285,13 +328,17 @@ def _image_config(auto: Optional[int]):
         raise HTTPException(status_code=409, detail=str(e)) from e
 
 
-@app.get("/api/image/config")
+@app.get("/api/image/config", tags=["图片"], summary="查询图片配置",
+         response_description="当前图片配置 {auto, autosave}")
 def get_image_config():
+    """查询收图行为：`auto` 是否自动补下载中图（0 关 / 1 开），`autosave` 收到图片是否自动落盘（默认关）。"""
     return {"auto": _image_config(None).get("auto"), "autosave": IMAGE_AUTOSAVE}
 
 
-@app.post("/api/image/config")
+@app.post("/api/image/config", tags=["图片"], summary="设置图片配置",
+          response_description="设置后的配置 {ok, config:{auto, autosave}}")
 def set_image_config(req: ImageConfigRequest):
+    """设置收图行为：`auto`=0 只留微信自下的缩略图 / 1 自动补发中图下载（默认开）；`autosave` 控制收到图片是否自动保存到 `images/<会话>/`（默认关）。"""
     if req.auto not in (0, 1):
         raise HTTPException(status_code=400, detail="auto must be 0 (thumb only) or 1 (auto mid download)")
     global IMAGE_AUTOSAVE
@@ -300,14 +347,27 @@ def set_image_config(req: ImageConfigRequest):
     return {"ok": True, "config": {"auto": _image_config(req.auto).get("auto"), "autosave": IMAGE_AUTOSAVE}}
 
 
-@app.get("/api/image")
-def get_image(to: str = Query(...), svrid: str = Query(...), variant: str = "best", wait: float = 0.0):
+@app.get("/api/image", tags=["图片"], summary="直接获取图片文件",
+         response_description="图片文件内容（按格式返回对应 image/* 媒体类型）")
+def get_image(to: str = Query(..., description="会话 ID"),
+              svrid: str = Query(..., description="图片消息的服务器 ID"),
+              variant: str = Query("best", description="清晰度：best / hd / mid / thumb"),
+              wait: float = Query(0.0, description="图片未下载时最多等待的秒数")):
+    """与 `/api/image/save` 相同，但直接返回图片文件内容（而非保存路径）。"""
     imgs = _save_image(to, svrid, variant, wait)
     return FileResponse(imgs[0]["path"], media_type=_MEDIA.get(imgs[0]["format"], "application/octet-stream"))
 
 
 @app.websocket("/ws/messages")
 async def ws_messages(ws: WebSocket):
+    """实时消息推送（WebSocket，不在 Swagger HTTP 列表中）。
+
+    连接后持续推送解析后的收发消息事件（JSON），字段含：
+    direction(in/out)、username、is_group、sender、type、subtype、kind、text、
+    at_users / at_all / at_me、quote{…}、image{cdn_*_url, aes_key, md5, …}、file{name, size, …}、
+    svrid、create_time、status、raw_content、msg_source。
+    开启 autosave 时另推 {"type":"image", svrid, path, …} 图片落盘事件。
+    """
     await ws.accept()
     loop = asyncio.get_event_loop()
     q: asyncio.Queue = asyncio.Queue()
