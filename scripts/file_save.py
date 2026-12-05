@@ -9,9 +9,10 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORAGE_ROOT = os.environ.get("WXHOOK_STORAGE",
-                                 r"D:\xwechat_files\wxid_example_5969\db_storage")
 sys.path.insert(0, ROOT)
+from wxhook import wxenv  # noqa: E402
+
+STORAGE_ROOT = wxenv.storage_root()
 
 
 def main():

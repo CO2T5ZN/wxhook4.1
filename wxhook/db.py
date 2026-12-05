@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import glob
 import shutil
 import sqlite3
 import struct
@@ -234,6 +235,26 @@ def load_keys(path: str):
             for v in json.load(f).values():
                 if isinstance(v, dict) and v.get("key"):
                     keys.add(v["key"])
+    return sorted(keys)
+
+
+def keys_dir(root: str, wxid: str) -> str:
+    """按 wxid 隔离的密钥缓存目录：logs/keys/<wxid>/（内含 dbkeys_map.json）。"""
+    return os.path.join(root, "logs", "keys", wxid)
+
+
+def load_wxid_keys(root: str, wxid: str):
+    """某个 wxid 缓存的全部密钥。"""
+    return load_keys(os.path.join(keys_dir(root, wxid), "dbkeys.json"))
+
+
+def load_all_keys(root: str):
+    """所有 wxid 缓存的密钥（调试工具用，跨账号逐个试）。"""
+    keys = set()
+    for d in glob.glob(os.path.join(root, "logs", "keys", "*")):
+        if os.path.isdir(d):
+            keys.update(load_keys(os.path.join(d, "dbkeys.json")))
+    keys.update(load_keys(os.path.join(root, "logs", "dbkeys.json")))
     return sorted(keys)
 
 

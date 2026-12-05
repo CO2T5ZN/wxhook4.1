@@ -63,11 +63,12 @@
 
 环境要求：Windows 10/11 x64、微信 Windows 版 **4.1.12.55**（其它版本未适配，微信升级可能失效）、Python 3.10+。
 微信安装包下载：<https://github.com/cscnk52/wechat-windows-versions/releases/tag/v4.1.12.55>
-部署时设置微信数据目录（示例）：`setx WXHOOK_STORAGE "C:\xwechat_files\wxid_你的ID_数字\db_storage"`（设置后重开终端生效）
+微信安装位置与数据目录默认自动发现（注册表 `HKCU\Software\Tencent\Weixin` 的 `InstallPath` / `FileSavePath`，数据目录还会回退到微信配置 `%APPDATA%\Tencent\xwechat\config`）。绿色版微信用环境变量 `WXHOOK_EXE` 或 `--exe` 指定 `Weixin.exe`；自动发现不到数据目录时按提示设置 `WXHOOK_STORAGE`（示例）：`setx WXHOOK_STORAGE "C:\xwechat_files\wxid_你的ID_数字\db_storage"`（设置后重开终端生效）
 
 ```powershell
-# 1) 登录微信后，启动连接服务（<pid> 换成微信主进程 PID，任务管理器可查）
-.venv\Scripts\python.exe research\gateway.py attach:<pid>
+# 1) 启动连接服务：自动感知微信主进程 PID；微信没运行会先拉起并自动点击“进入微信”登录，再 attach
+.venv\Scripts\python.exe research\gateway.py
+#    也可指定 PID：research\gateway.py attach:<pid>；绿色版：research\gateway.py --exe D:\path\Weixin.exe
 
 # 2) 启动接口服务（默认 http://127.0.0.1:8765）
 .venv\Scripts\python.exe -m wxhook.server

@@ -2,8 +2,13 @@
 """gateway.py — 把代理脚本注入到微信主进程并常驻运行：捕获数据库密钥（实时校验归属）、
 记录追踪事件（logs/gateway_trace.jsonl）、执行控制命令文件里的 RPC（logs/gateway_cmd.jsonl，只能追加）。
 
-用法: python research/gateway.py attach:<pid> [秒数]
-      （也可以传 exe 路径用 spawn 方式启动，但 4.1.12.55 上 spawn 会在登录后约 20 秒被静默退出，不要用）
+用法: python research/gateway.py [目标] [秒数] [--exe 路径]
+  目标省略 / auto / attach:auto  自动感知微信主进程 PID；没运行则拉起并组件句柄点击登录，再 attach
+  attach:<pid>                   直接 attach 指定 PID
+  <Weixin.exe 路径>              用该路径拉起微信（绿色版；也可用 --exe 或环境变量 WXHOOK_EXE）
+数据目录默认从注册表 / 微信配置读取，读不到会抛异常引导设置 WXHOOK_STORAGE（见 wxhook.wxenv）。
+密钥按 wxid 缓存在 logs/keys/<wxid>/：启动时校验仍能解密就直接复用；无可用密钥时杀掉微信、重新登录捕获（先装 hook 再点登录）。
+（不要用 Frida spawn：4.1.12.55 上 spawn 会在登录后约 20 秒被静默退出，本脚本一律普通启动 + attach。）
 代理脚本默认 research/gateway.js，可用环境变量 WXHOOK_JS 换成 research/ 下的其它脚本（如 livetrace.js）。
 控制命令: 每行 {"cmd": "rpc", "fn": "...", "args": {...}}；结果追加到 logs/gateway_result.jsonl。
 """
@@ -17,39 +22,93 @@ import frida
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from wxhook import db as dbmod  # noqa: E402
+from wxhook import wxenv  # noqa: E402
 
-DEFAULT_EXE = os.path.join(ROOT, "backup", "Weixin_4.1.12.55", "Weixin.exe")
-STORAGE = os.environ.get("WXHOOK_STORAGE",
-                                  r"D:\xwechat_files\wxid_example_5969\db_storage")
 LOGS = os.path.join(ROOT, "logs")
-MAP = os.path.join(LOGS, "dbkeys_map.json")
 CMD = os.path.join(LOGS, "gateway_cmd.jsonl")
 LF = bytes([10])
 
 
-def load_dbs():
+def load_dbs(storage):
     import glob
     dbs = []
-    for p in sorted(glob.glob(os.path.join(STORAGE, "**", "*.db"), recursive=True)):
+    for p in sorted(glob.glob(os.path.join(storage, "**", "*.db"), recursive=True)):
         try:
             with open(p, "rb") as f:
                 page1 = f.read(4096)
             if len(page1) == 4096:
-                dbs.append((os.path.relpath(p, STORAGE), page1))
+                dbs.append((os.path.relpath(p, storage), page1))
         except OSError:
             pass
     return dbs
 
 
+def _parse_args(argv):
+    exe = None
+    if "--exe" in argv:
+        i = argv.index("--exe")
+        if i + 1 >= len(argv):
+            raise SystemExit("--exe 需要一个路径参数")
+        exe = argv[i + 1]
+        del argv[i:i + 2]
+    target = argv[0] if argv else "auto"
+    secs = int(argv[1]) if len(argv) > 1 else 86400
+    return target, secs, exe
+
+
+def _resolve_pid(target, exe):
+    """attach:<pid> 直接用；其余（auto / launch / exe 路径）自动感知，没运行则拉起并登录。"""
+    if target.startswith("attach:"):
+        spec = target.split(":", 1)[1]
+        if spec and spec != "auto":
+            return int(spec)
+        return wxenv.ensure_running(exe)
+    if target in ("auto", "launch"):
+        return wxenv.ensure_running(exe)
+    return wxenv.ensure_running(target)   # 当作 Weixin.exe 路径
+
+
+def _launch_exe(target, exe):
+    if target not in ("auto", "launch") and not target.startswith("attach:"):
+        return target          # 当作 Weixin.exe 路径（绿色版）
+    return exe
+
+
+def _valid_keys(path, db_pages):
+    """读密钥映射，只保留仍能解密当前库的条目（解密失效的丢弃）。"""
+    out = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            cached = json.load(f)
+        for rel, v in cached.items():
+            page1 = db_pages.get(rel)
+            if isinstance(v, dict) and v.get("key") and page1 is not None \
+                    and dbmod.verify_key(page1, bytes.fromhex(v["key"])):
+                out[rel] = v
+    return out
+
+
 def main():
-    exe = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_EXE
-    secs = int(sys.argv[2]) if len(sys.argv) > 2 else 86400
-    dbs = load_dbs()
-    keymap = {}
-    if os.path.exists(MAP):
-        with open(MAP, encoding="utf-8") as f:
-            keymap = json.load(f)
-    solved = {k for k, v in keymap.items() if v.get("key")}
+    target, secs, exe = _parse_args(sys.argv[1:])
+    storage = wxenv.storage_root()
+    wxid = wxenv.wxid_of(storage)
+    dbs = load_dbs(storage)
+    db_pages = dict(dbs)
+    kdir = dbmod.keys_dir(ROOT, wxid)
+    os.makedirs(kdir, exist_ok=True)
+    map_path = os.path.join(kdir, "dbkeys_map.json")
+    # 按 wxid 缓存的密钥，校验仍能解密则直接复用；首次从旧位置 logs/dbkeys_map.json 迁移
+    keymap = _valid_keys(map_path, db_pages)
+    if not keymap:
+        keymap = _valid_keys(os.path.join(LOGS, "dbkeys_map.json"), db_pages)
+        if keymap:
+            with open(map_path, "w", encoding="utf-8") as f:
+                json.dump(keymap, f, indent=2)
+            print("migrated %d legacy keys -> %s" % (len(keymap), map_path), flush=True)
+    solved = set(keymap)
+    need_capture = not solved        # 没有可用密钥 -> 杀微信重新登录捕获
+
+    os.makedirs(LOGS, exist_ok=True)
     trace = open(os.path.join(LOGS, "gateway_trace.jsonl"), "a", encoding="utf-8")
     events = open(os.path.join(LOGS, "gateway_events.jsonl"), "a", encoding="utf-8")
     state = {"dead": False}
@@ -62,15 +121,23 @@ def main():
             f.write("%s detached reason=%s crash=%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), reason, crash))
 
     device = frida.get_local_device()
-    if exe.startswith("attach:"):
-        # attach 模式：微信已由普通方式启动并登录（spawn 模式会在登录后约 20 秒被静默退出，不要用）
-        pid = int(exe.split(":", 1)[1])
-        session = device.attach(pid)
-        print("attached pid=%d" % pid, flush=True)
+    login_after_load = False
+    if target.startswith("attach:") and target.split(":", 1)[1] not in ("", "auto"):
+        pid = int(target.split(":", 1)[1])      # 显式指定 PID：尊重用户，不杀进程/重登
+    elif need_capture:
+        # 无可用密钥：杀掉微信 -> 拉起 -> 先 attach 装 hook -> 再点登录（密钥在登录瞬间派生，必须先装好 hook）
+        print("[%s] wxid=%s 无可用密钥缓存：杀掉微信并重新登录以捕获密钥" % (time.strftime("%H:%M:%S"), wxid), flush=True)
+        wxenv.kill_weixin()
+        wxenv.launch(_launch_exe(target, exe))
+        pid = wxenv.wait_main_ready(30)
+        if pid is None:
+            raise SystemExit("微信拉起后未检测到主进程（Weixin.dll 未加载）")
+        login_after_load = True
     else:
-        pid = device.spawn([exe], cwd=os.path.dirname(exe))
-        print("spawned pid=%d exe=%s" % (pid, exe), flush=True)
-        session = device.attach(pid)
+        pid = _resolve_pid(target, exe)         # 有缓存密钥：正常感知/拉起，不杀进程
+
+    session = device.attach(pid)
+    print("attached pid=%d storage=%s keys=%d/%d" % (pid, storage, len(solved), len(dbs)), flush=True)
     session.on("detached", on_detached)
     with open(os.path.join(ROOT, "research", os.environ.get("WXHOOK_JS", "gateway.js")), encoding="utf-8") as f:
         script = session.create_script(f.read())
@@ -91,7 +158,7 @@ def main():
                 if dbmod.verify_key(page1, kb):
                     solved.add(rel)
                     keymap[rel] = dict(key=p["key"], src=p.get("src"), ts=wall)
-                    with open(MAP, "w", encoding="utf-8") as f:
+                    with open(map_path, "w", encoding="utf-8") as f:
                         json.dump(keymap, f, indent=2)
                     print("[%s] KEY %s %s" % (wall, rel, p["key"]), flush=True)
             return
@@ -112,11 +179,11 @@ def main():
 
     script.on("message", on_message)
     script.load()
-    if not exe.startswith("attach:"):
-        device.resume(pid)
+    if login_after_load:
+        wxenv.click_login(pid, timeout=90)
     with open(os.path.join(LOGS, "gateway.pid"), "w") as f:
         f.write(str(pid))
-    print("resumed; waiting for hooks...", flush=True)
+    print("loaded; waiting for hooks...", flush=True)
     pos = os.path.getsize(CMD) if os.path.exists(CMD) else 0
     t0 = time.time()
     while time.time() - t0 < secs and not state["dead"]:

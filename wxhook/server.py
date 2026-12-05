@@ -31,36 +31,46 @@ import asyncio
 import json
 import os
 import queue
-import subprocess
 import threading
 import time
 from typing import Optional, Union
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from . import db as dbmod
+from . import wxenv
 from .client import GatewayClient, GatewayError
 from .files import FileError
 from .images import ImageError, VARIANTS
 from .parser import TYPE_IMAGE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORAGE_ROOT = os.environ.get("WXHOOK_STORAGE",
-                                  r"D:\xwechat_files\wxid_example_5969\db_storage")
-RUNTIME_EXE = os.path.join(ROOT, "backup", "Weixin_4.1.12.55", "Weixin.exe")
 
 app = FastAPI(title="wxhook", version="0.1.0")
 _client: Optional[GatewayClient] = None
+_storage: Optional[str] = None
 _lock = threading.Lock()
+
+
+@app.exception_handler(wxenv.StorageError)
+def _storage_error_handler(request, exc: wxenv.StorageError):
+    return JSONResponse(status_code=503, content={"ok": False, "error": str(exc)})
+
+
+def _storage_root() -> str:
+    global _storage
+    if _storage is None:
+        _storage = wxenv.storage_root()
+    return _storage
 
 
 def get_client() -> GatewayClient:
     global _client
     with _lock:
         if _client is None:
-            _client = GatewayClient(ROOT, STORAGE_ROOT)
+            _client = GatewayClient(ROOT, _storage_root())
         return _client
 
 
@@ -168,28 +178,26 @@ def _start_image_worker():
         _img_thread.start()
 
 
-def _weixin_main_pid() -> Optional[int]:
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                              "Get-Process Weixin -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1 | ForEach-Object { $_.Id }"],
-                             capture_output=True, text=True, timeout=15).stdout.strip()
-        return int(out) if out else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
 @app.get("/api/status")
 def status():
-    c = get_client()
-    keymap_path = os.path.join(c.logs, "dbkeys_map.json")
+    logs = os.path.join(ROOT, "logs")
+    storage = storage_err = None
+    try:
+        storage = _storage_root()
+    except wxenv.StorageError as e:
+        storage_err = str(e)
+    self_wxid = wxenv.wxid_of(storage) if storage else ""
     solved = total = 0
-    if os.path.exists(keymap_path):
-        with open(keymap_path, encoding="utf-8") as f:
-            m = json.load(f)
-        total = len(m)
-        solved = sum(1 for v in m.values() if v.get("key"))
-    return {"weixin_pid": _weixin_main_pid(), "gateway_results_file": os.path.exists(c.result_path), "db_keys": f"{solved}/{total}",
-            "self_wxid": c.self_wxid, "dll_version": "4.1.12.55"}
+    if self_wxid:
+        keymap_path = os.path.join(dbmod.keys_dir(ROOT, self_wxid), "dbkeys_map.json")
+        if os.path.exists(keymap_path):
+            with open(keymap_path, encoding="utf-8") as f:
+                m = json.load(f)
+            total = len(m)
+            solved = sum(1 for v in m.values() if v.get("key"))
+    return {"weixin_pid": wxenv.main_pid(), "storage_root": storage, "storage_error": storage_err,
+            "gateway_results_file": os.path.exists(os.path.join(logs, "gateway_result.jsonl")),
+            "db_keys": f"{solved}/{total}", "self_wxid": self_wxid, "dll_version": "4.1.12.55"}
 
 
 @app.get("/api/contacts")

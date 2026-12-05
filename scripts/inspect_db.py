@@ -22,7 +22,7 @@ def main():
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--schema", action="store_true")
     a = ap.parse_args()
-    keys = dbmod.load_keys(os.path.join(ROOT, "logs", "dbkeys.json"))
+    keys = dbmod.load_all_keys(ROOT)
     k = dbmod.find_key(a.db, keys)
     if not k:
         print("no key for", a.db)

@@ -33,7 +33,7 @@ class GatewayClient:
         self.storage_root = storage_root
         # 数据目录名是 <wxid>_<数字>（如 wxid_xxx_5969），真正的 wxid 不带后缀
         self.self_wxid = self_wxid or re.sub(r"_\d+$", "", os.path.basename(os.path.dirname(storage_root)))
-        self.keys = dbmod.load_keys(os.path.join(self.logs, "dbkeys.json"))
+        self.keys = dbmod.load_wxid_keys(root, self.self_wxid)
         self.contacts = ContactStore(storage_root, self.keys)
         self._messages = None
         self._images = None

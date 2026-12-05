@@ -9,9 +9,10 @@ import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORAGE_ROOT = os.environ.get("WXHOOK_STORAGE",
-                                 r"D:\xwechat_files\wxid_example_5969\db_storage")
 sys.path.insert(0, ROOT)
+from wxhook import wxenv  # noqa: E402
+
+STORAGE_ROOT = wxenv.storage_root()
 
 VT = {"89a6fc8": "Message(基类/文件)", "89a6e38": "TextMessage", "8c2bd28": "ImageMessage"}
 SIZES = {"file": 0x758, "image": 0x7E8, "text": 0x798}

@@ -12,9 +12,10 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORAGE_ROOT = os.environ.get("WXHOOK_STORAGE",
-                                 r"D:\xwechat_files\wxid_example_5969\db_storage")
 sys.path.insert(0, ROOT)
+from wxhook import wxenv  # noqa: E402
+
+STORAGE_ROOT = wxenv.storage_root()
 
 
 def brief(d: dict, n: int = 260) -> dict:
@@ -41,7 +42,7 @@ def main():
     from wxhook.messages import MessageStore
 
     c = GatewayClient(ROOT, STORAGE_ROOT)
-    ms = MessageStore(STORAGE_ROOT, dbmod.load_keys(os.path.join(ROOT, "logs", "dbkeys.json")))
+    ms = MessageStore(STORAGE_ROOT, dbmod.load_wxid_keys(ROOT, wxenv.wxid_of(STORAGE_ROOT)))
     before_id = ms.max_local_id(a.to)
     ev_pos = os.path.getsize(c.events_path)
     if a.kind == "text":
