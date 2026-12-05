@@ -47,3 +47,6 @@ scripts/rank_send_candidates.py
 scripts/setup_tools.sh
 scripts/setup_tools2.sh
 scripts/fetch_refs.sh
+
+# ---- 本地工具状态 ----
+.mimosa/

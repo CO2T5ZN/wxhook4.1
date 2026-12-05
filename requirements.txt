@@ -6,7 +6,8 @@ pycryptodome>=4.0
 pillow>=10.0
 av>=14.0
 httpx>=0.27
-sqlcipher3-binary>=0.5; sys_platform == "win32"
+# sqlcipher3-binary 已移除：PyPI 所有版本均无 Windows wheel，且项目解密逻辑
+# 在 wxhook/db.py 中自行实现（decrypt_db_image），不依赖该包
 uiautomation>=2.0; sys_platform == "win32"   # 拉起微信后组件句柄点击“进入微信”登录
 capstone>=5.0
 numpy>=1.26
