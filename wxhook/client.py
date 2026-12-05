@@ -23,7 +23,7 @@ class GatewayError(RuntimeError):
 
 
 class GatewayClient:
-    def __init__(self, root: str, storage_root: str, self_wxid: str = ""):
+    def __init__(self, root: str, storage_root: str, self_wxid: str = "", persist_queue: bool = False):
         self.root = root
         self.logs = os.path.join(root, "logs")
         self.cmd_path = os.path.join(self.logs, "gateway_cmd.jsonl")
@@ -38,6 +38,7 @@ class GatewayClient:
         self._messages = None
         self._images = None
         self._files = None
+        self._persist_queue = persist_queue
         self._send_queue = None
 
     # ---- 底层：命令/结果 ----
@@ -98,10 +99,17 @@ class GatewayClient:
 
     # ---- 发送 ----
     def queue(self):
-        """全局发送队列（单例，见 wxhook.sendqueue）：get(id) 查单条状态，snapshot() 看全部。"""
+        """全局发送队列（单例，见 wxhook.sendqueue）：get(id) 查单条状态，snapshot() 看全部。
+
+        persist_queue=True（server 用）时条目实时落盘到 logs/send_queue.db（SQLite）：服务重启后没发完的条目
+        由 restore() 载回队列继续发送，重启前发过的条目也能按 id 查到状态。创建失败（比如库被别的进程占着）
+        会抛异常且不缓存，下次调用重试。
+        """
         if self._send_queue is None:
             from .sendqueue import SendQueue
-            q = SendQueue(self._send_direct)
+            q = SendQueue(self._send_direct,
+                          store_path=os.path.join(self.root, "logs", "send_queue.db") if self._persist_queue else None)
+            q.restore()
             q.start()
             self._send_queue = q
         return self._send_queue

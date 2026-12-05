@@ -47,6 +47,7 @@ from .client import GatewayClient, GatewayError
 from .files import FileError
 from .images import ImageError, VARIANTS
 from .parser import TYPE_IMAGE
+from .sendqueue import QueueLeaseError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -81,6 +82,11 @@ def _storage_error_handler(request, exc: wxenv.StorageError):
     return JSONResponse(status_code=503, content={"ok": False, "error": str(exc)})
 
 
+@app.exception_handler(QueueLeaseError)
+def _queue_lease_error_handler(request, exc: QueueLeaseError):
+    return JSONResponse(status_code=503, content={"ok": False, "error": str(exc)})
+
+
 def _storage_root() -> str:
     global _storage
     if _storage is None:
@@ -92,7 +98,7 @@ def get_client() -> GatewayClient:
     global _client
     with _lock:
         if _client is None:
-            _client = GatewayClient(ROOT, _storage_root())
+            _client = GatewayClient(ROOT, _storage_root(), persist_queue=True)   # 常驻进程：发送队列落盘，重启后接着发
         return _client
 
 
@@ -277,7 +283,11 @@ def send_quote(req: SendQuoteRequest):
 @app.get("/api/queue", tags=["发送队列"], summary="查询发送队列",
          response_description="单条状态或全队列快照")
 def queue_status(id: str = Query(None, description="排队号；带上查单条，不带看全队列")):
-    """查询发送队列：带 `id` 查单条（state：queued 排队中 / running 发送中 / sent 已发 / failed 失败，失败带 error），不带 `id` 看全队列。"""
+    """查询发送队列：带 `id` 查单条（state：queued 排队中 / running 发送中 / sent 已发 / failed 失败，失败带 error），不带 `id` 看全队列。
+
+    队列落在 logs/send_queue.db：服务重启后没发完的条目继续发送；重启时正发到一半的条目标成 failed（error 说明未自动重发），
+    重启前的条目也能按 `id` 查到。
+    """
     c = get_client()
     if id:
         item = c.queue().get(id)
