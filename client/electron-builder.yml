@@ -1,0 +1,27 @@
+appId: com.wxhook.client
+productName: wxhook
+# 便携目录版：产物在 dist/win-unpacked/，发布脚本会把它打包成 zip
+directories:
+  output: dist
+  buildResources: build
+# 只打运行需要的文件：编译产物、程序图标、元数据。依赖都已被 vite 打进 out/renderer，
+# 主进程只用 electron 和 node 内置模块，所以 node_modules 不进包（asar 也因此必须关掉：
+# 应用用自定义协议从磁盘读 out/renderer 下的文件）。electron-builder 默认会把生产依赖
+# 拷进 resources/app/node_modules，这里显式排除（省 78MB，运行时用不到）
+files:
+  - out/**
+  - build/**
+  - package.json
+  - "!node_modules/**"
+asar: false
+# 复用已下载的 Electron 二进制（client/node_modules/electron/dist），不再单独下载
+electronDist: node_modules/electron/dist
+extraResources:
+  # PyInstaller 产物（wxhook-server / wxhook-gateway / wxhook-envcheck + _internal），
+  # 由 scripts/build_release.py 先构建好
+  - from: dist-bin/wxhook-tool
+    to: bin
+win:
+  icon: build/icon.ico
+  target:
+    - target: dir

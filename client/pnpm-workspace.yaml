@@ -1,0 +1,8 @@
+# pnpm 11 起项目级设置放在这个文件里（package.json 的 "pnpm" 字段不再读取）。
+# allowBuilds：允许执行安装脚本的依赖。Electron 和 esbuild 的安装脚本负责下载 / 落到平台二进制
+# （Electron 的二进制另外由项目自己的 postinstall scripts/install-electron.mjs 先从国内镜像下载好）。
+# 其余依赖一律不允许执行安装脚本。
+allowBuilds:
+  electron: true
+  electron-winstaller: false   # electron-builder 的传递依赖（Squirrel 安装器），目录版发布用不到它的安装脚本
+  esbuild: true

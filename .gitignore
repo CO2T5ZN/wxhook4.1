@@ -16,6 +16,8 @@ refs/
 tools/
 third_party/
 build/
+# 客户端的程序图标（client/build/）：由 client/src/shared/robot-icon.mjs 生成，运行时要读，要进仓库
+!client/build/
 .zcode/
 
 # ---- 测试样本 ----
@@ -50,3 +52,12 @@ scripts/fetch_refs.sh
 
 # ---- 本地工具状态 ----
 .mimosa/
+
+# ---- 桌面客户端（client/）：依赖和构建产物，都可由源码重新生成 ----
+client/node_modules/
+client/out/
+# 验收用的临时构建 / 数据目录（用法见 client/tests/cdp.mjs 开头），用完即删；留一条防止中途中断时误提交
+client/.verify-*/
+client/dist/
+client/dist-bin/
+packaging/entries/__pycache__/
