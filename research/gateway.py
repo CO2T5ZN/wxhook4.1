@@ -2,15 +2,20 @@
 """gateway.py — 把代理脚本注入到微信主进程并常驻运行：捕获数据库密钥（实时校验归属）、
 记录追踪事件（logs/gateway_trace.jsonl）、执行控制命令文件里的 RPC（logs/gateway_cmd.jsonl，只能追加）。
 
-用法: python research/gateway.py [目标] [秒数] [--exe 路径]
+用法: python research/gateway.py [目标] [秒数] [--exe 路径] [--no-restart]
   目标省略 / auto / attach:auto  自动感知微信主进程 PID；没运行则拉起并组件句柄点击登录，再 attach
   attach:<pid>                   直接 attach 指定 PID
   <Weixin.exe 路径>              用该路径拉起微信（绿色版；也可用 --exe 或环境变量 WXHOOK_EXE）
+  秒数                           主循环存活秒数，默认 86400；传 0 表示一直运行
+  --no-restart                   没有可用密钥时不杀微信重启：打印 NEED_KEY 行并以退出码 3 结束，
+                                 交给桌面客户端征得用户同意后再不带这个参数重启本脚本
 数据目录默认从注册表 / 微信配置读取，读不到会抛异常引导设置 WXHOOK_STORAGE（见 wxhook.wxenv）。
 密钥按 wxid 缓存在 logs/keys/<wxid>/：启动时校验仍能解密就直接复用；无可用密钥时杀掉微信、重新登录捕获（先装 hook 再点登录）。
 （不要用 Frida spawn：4.1.12.55 上 spawn 会在登录后约 20 秒被静默退出，本脚本一律普通启动 + attach。）
 代理脚本默认 research/gateway.js，可用环境变量 WXHOOK_JS 换成 research/ 下的其它脚本（如 livetrace.js）。
 控制命令: 每行 {"cmd": "rpc", "fn": "...", "args": {...}}；结果追加到 logs/gateway_result.jsonl。
+标准输出里的进度行（客户端据此显示实时状态）：NEED_KEY / 无可用密钥缓存 / STEP closed|launched|waiting-login|login /
+attached pid= / KEY / SOLVED n/m / DETACHED。
 """
 import json
 import os
@@ -20,28 +25,16 @@ from pathlib import Path
 
 import frida
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 数据目录（logs/）：开发时是仓库根；打包成 exe 后由客户端以 WXHOOK_APP_DIR 传入
+ROOT = os.environ.get("WXHOOK_APP_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from wxhook import db as dbmod  # noqa: E402
+from wxhook import keys as keysmod  # noqa: E402
 from wxhook import wxenv  # noqa: E402
 
 LOGS = os.path.join(ROOT, "logs")
 CMD = os.path.join(LOGS, "gateway_cmd.jsonl")
 LF = bytes([10])
-
-
-def load_dbs(storage):
-    import glob
-    dbs = []
-    for p in sorted(glob.glob(os.path.join(storage, "**", "*.db"), recursive=True)):
-        try:
-            with open(p, "rb") as f:
-                page1 = f.read(4096)
-            if len(page1) == 4096:
-                dbs.append((os.path.relpath(p, storage), page1))
-        except OSError:
-            pass
-    return dbs
 
 
 def _parse_args(argv):
@@ -52,9 +45,11 @@ def _parse_args(argv):
             raise SystemExit("--exe 需要一个路径参数")
         exe = argv[i + 1]
         del argv[i:i + 2]
+    no_restart = "--no-restart" in argv
+    argv = [a for a in argv if a != "--no-restart"]
     target = argv[0] if argv else "auto"
     secs = int(argv[1]) if len(argv) > 1 else 86400
-    return target, secs, exe
+    return target, secs, exe, no_restart
 
 
 def _resolve_pid(target, exe):
@@ -75,36 +70,17 @@ def _launch_exe(target, exe):
     return exe
 
 
-def _valid_keys(path, db_pages):
-    """读密钥映射，只保留仍能解密当前库的条目（解密失效的丢弃）。"""
-    out = {}
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            cached = json.load(f)
-        for rel, v in cached.items():
-            page1 = db_pages.get(rel)
-            if isinstance(v, dict) and v.get("key") and page1 is not None \
-                    and dbmod.verify_key(page1, bytes.fromhex(v["key"])):
-                out[rel] = v
-    return out
-
-
 def main():
-    target, secs, exe = _parse_args(sys.argv[1:])
+    target, secs, exe, no_restart = _parse_args(sys.argv[1:])
     storage = wxenv.storage_root()
     wxid = wxenv.wxid_of(storage)
-    dbs = load_dbs(storage)
+    dbs = keysmod.load_db_pages(storage)
     db_pages = dict(dbs)
-    kdir = dbmod.keys_dir(ROOT, wxid)
-    os.makedirs(kdir, exist_ok=True)
-    map_path = os.path.join(kdir, "dbkeys_map.json")
     # 按 wxid 缓存的密钥，校验仍能解密则直接复用；首次从旧位置 logs/dbkeys_map.json 迁移
-    keymap = _valid_keys(map_path, db_pages)
-    if not keymap:
-        keymap = _valid_keys(os.path.join(LOGS, "dbkeys_map.json"), db_pages)
-        if keymap:
-            Path(map_path).write_text(json.dumps(keymap, indent=2), encoding="utf-8")
-            print("migrated %d legacy keys -> %s" % (len(keymap), map_path), flush=True)
+    keymap, note = keysmod.load_valid_keys(ROOT, wxid, db_pages)
+    if note:
+        print(note, flush=True)
+    map_path = os.path.join(dbmod.keys_dir(ROOT, wxid), "dbkeys_map.json")   # 捕获到新密钥时回写这里
     solved = set(keymap)
     need_capture = not solved        # 没有可用密钥 -> 杀微信重新登录捕获
 
@@ -125,13 +101,19 @@ def main():
     if target.startswith("attach:") and target.split(":", 1)[1] not in ("", "auto"):
         pid = int(target.split(":", 1)[1])      # 显式指定 PID：尊重用户，不杀进程/重登
     elif need_capture:
+        if no_restart:
+            # 不动微信：报完状态就退出，由桌面客户端征得用户同意后再不带 --no-restart 重启本脚本
+            print("[%s] NEED_KEY wxid=%s solved=0/%d" % (time.strftime("%H:%M:%S"), wxid, len(dbs)), flush=True)
+            raise SystemExit(3)
         # 无可用密钥：杀掉微信 -> 拉起 -> 先 attach 装 hook -> 再点登录（密钥在登录瞬间派生，必须先装好 hook）
         print("[%s] wxid=%s 无可用密钥缓存：杀掉微信并重新登录以捕获密钥" % (time.strftime("%H:%M:%S"), wxid), flush=True)
         wxenv.kill_weixin()
+        print("[%s] STEP closed" % time.strftime("%H:%M:%S"), flush=True)
         wxenv.launch(_launch_exe(target, exe))
         pid = wxenv.wait_main_ready(30)
         if pid is None:
             raise SystemExit("微信拉起后未检测到主进程（Weixin.dll 未加载）")
+        print("[%s] STEP launched pid=%d" % (time.strftime("%H:%M:%S"), pid), flush=True)
         login_after_load = True
     else:
         pid = _resolve_pid(target, exe)         # 有缓存密钥：正常感知/拉起，不杀进程
@@ -139,7 +121,13 @@ def main():
     session = device.attach(pid)
     print("attached pid=%d storage=%s keys=%d/%d" % (pid, storage, len(solved), len(dbs)), flush=True)
     session.on("detached", on_detached)
-    with open(os.path.join(ROOT, "research", os.environ.get("WXHOOK_JS", "gateway.js")), encoding="utf-8") as f:
+        # 打包成 exe 后 gateway.js 在捆绑目录里（_MEIPASS），开发时在 ROOT/research 下；WXHOOK_JS 始终可以覆盖
+    js_path = os.environ.get("WXHOOK_JS") or (
+        os.path.join(getattr(sys, "_MEIPASS", ""), "research", "gateway.js")
+        if getattr(sys, "frozen", False)
+        else os.path.join(ROOT, "research", os.environ.get("WXHOOK_JS", "gateway.js"))
+    )
+    with open(js_path, encoding="utf-8") as f:
         script = session.create_script(f.read())
     state.update({"keys": 0, "traces": 0, "pid": pid})
 
@@ -160,6 +148,8 @@ def main():
                     keymap[rel] = dict(key=p["key"], src=p.get("src"), ts=wall)
                     Path(map_path).write_text(json.dumps(keymap, indent=2), encoding="utf-8")
                     print("[%s] KEY %s %s" % (wall, rel, p["key"]), flush=True)
+                    # 已解出 / 总数：给桌面客户端做"捕获进度"的实时反馈
+                    print("[%s] SOLVED %d/%d" % (wall, len(solved), len(dbs)), flush=True)
             return
         if p.get("t") == "msg":
             # 消息事件（发送捕获 / 接收捕获）：单独一份文件，供 client.iter_events 读取
@@ -179,12 +169,15 @@ def main():
     script.on("message", on_message)
     script.load()
     if login_after_load:
-        wxenv.click_login(pid, timeout=90)
+        print("[%s] STEP waiting-login pid=%d" % (time.strftime("%H:%M:%S"), pid), flush=True)
+        logged_in = bool(wxenv.click_login(pid, timeout=90))
+        # ok=False：90 秒内没检测到登录窗口消失。hook 已装好，用户之后完成登录密钥照样会捕获，不用重试
+        print("[%s] STEP login ok=%s" % (time.strftime("%H:%M:%S"), logged_in), flush=True)
     Path(LOGS, "gateway.pid").write_text(str(pid))
     print("loaded; waiting for hooks...", flush=True)
     pos = os.path.getsize(CMD) if os.path.exists(CMD) else 0
     t0 = time.time()
-    while time.time() - t0 < secs and not state["dead"]:
+    while (secs <= 0 or time.time() - t0 < secs) and not state["dead"]:   # secs=0：一直运行
         time.sleep(0.05)
         if os.path.exists(CMD) and os.path.getsize(CMD) > pos:
             # 按字节读、只处理以 LF 结尾的完整行（文本模式下的 CRLF 换算与半行都会让位置错位）
