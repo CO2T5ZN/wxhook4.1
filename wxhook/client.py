@@ -15,7 +15,7 @@ from typing import Iterator
 
 from . import db as dbmod
 from .contacts import ContactStore
-from .parser import TYPE_APP, TYPE_IMAGE, FileInfo, parse_message
+from .parser import CHATROOM_SUFFIX, TYPE_APP, TYPE_IMAGE, FileInfo, parse_message
 
 
 class GatewayError(RuntimeError):
@@ -171,7 +171,7 @@ class GatewayClient:
         return self.images.save(to, str(svrid), variant=variant, wait=wait, out_dir=out_dir)
 
     def fetch_file(self, to: str, svrid, out_dir: str | None = None, wait: float = 0.0) -> dict:
-        """按需保存文件消息：把某条文件消息已下载的缓存文件（msgile\<年-月>\<文件名>，明文）
+        r"""按需保存文件消息：把某条文件消息已下载的缓存文件（msg\file\<年-月>\<文件名>，明文）
         拷贝到 out_dir（不给则存 files/<会话>/），返回 {"path", "name", "size", ...}。
 
         文件只有在界面点过下载（或命中微信的自动下载设置）后才在缓存里；未下载会抛 FileError。
@@ -302,8 +302,11 @@ class GatewayClient:
                                      "size": os.path.getsize(path)})
 
     # ---- 事件流（网关 hook 捕获的消息） ----
-    def iter_lines(self, path: str, follow: bool = True, poll: float = 0.2, from_end: bool = False):
-        """按行读取一个 JSON Lines 文件（跟随模式会一直等待新行）。按字节定位，只处理完整的行。"""
+    def iter_lines(self, path: str, follow: bool = True, poll: float = 0.2, from_end: bool = False, should_stop=None):
+        """按行读取一个 JSON Lines 文件（跟随模式会一直等待新行）。按字节定位，只处理完整的行。
+
+        should_stop：可选的回调，返回 True 时结束跟随（给需要及时停下的常驻线程用）。
+        """
         pos = os.path.getsize(path) if (from_end and os.path.exists(path)) else 0
         if not from_end and os.path.exists(path):
             with open(path, "rb") as f:
@@ -311,7 +314,7 @@ class GatewayClient:
                     if raw.strip():
                         pos += len(raw) + 1
                         yield raw.decode("utf-8", "replace").strip()
-        while follow:
+        while follow and not (should_stop and should_stop()):
             if os.path.exists(path):
                 size = os.path.getsize(path)
                 if size < pos:
@@ -335,13 +338,22 @@ class GatewayClient:
 
     def parse_hook_message(self, m: dict) -> dict:
         """把网关上报的消息字段（research/gateway.js 的 readOutgoing / readIncoming）解析成 ParsedMessage 字典。"""
+        raw_from, raw_to, raw_sender = m.get("from") or "", m.get("to") or "", m.get("sender") or ""
         direction = m.get("dir") or "in"
-        username = (m.get("talker") or m.get("to") or "") if direction == "out" else (m.get("to") or m.get("talker") or "")
+        if direction == "out":
+            username = m.get("talker") or raw_to or ""      # 本机发出的：wrapper+0x38 是会话
+        else:
+            # 同步到的消息（RecvForSync）里 MessageInfo +0x18(from) 是发消息的一方、+0x38(to) 是收消息的一方（2026-12-05 实测 107 条）：
+            # 别人发来的 from 就是会话（群 ID 或对方 wxid），to 是自己；自己在别的设备上发出、同步过来的正相反。
+            mine = bool(self.self_wxid) and self.self_wxid in (raw_from, raw_sender)
+            username = raw_from if raw_from.endswith(CHATROOM_SUFFIX) else (raw_to if mine else (raw_from or raw_to))
+            if mine:
+                direction = "out"                            # 自己发的：按发出方向处理，自动回复不响应
         base_type = int(m.get("type") or 0)
         subtype = int(m.get("subtype") or 0)
         content = m.get("content") or ""
         source = m.get("source") or ""
-        real_sender = m.get("sender") or m.get("from") or ""
+        real_sender = raw_sender or raw_from or ""
         pm = parse_message(username, content, source, (subtype << 32) | base_type, self_wxid=self.self_wxid,
                            real_sender=real_sender, at_list=m.get("atlist") or None, refer=m.get("refer"))
         if base_type == TYPE_IMAGE and pm.image is not None and not pm.image.md5 and m.get("md5"):
@@ -373,9 +385,11 @@ class GatewayClient:
                 d["image"] = local   # 发送路径上还没有 <img> XML / CDN 地址，先用本地文件信息
         return d
 
-    def iter_events(self, follow: bool = True, from_end: bool = True) -> Iterator[dict]:
-        """读取解析后的消息事件（来自 logs/gateway_events.jsonl）。from_end=True 时只推送之后到达的新消息。"""
-        for ln in self.iter_lines(self.events_path, follow=follow, from_end=from_end):
+    def iter_events(self, follow: bool = True, from_end: bool = True, should_stop=None) -> Iterator[dict]:
+        """读取解析后的消息事件（来自 logs/gateway_events.jsonl）。from_end=True 时只推送之后到达的新消息；
+        should_stop 返回 True 时结束跟随。
+        """
+        for ln in self.iter_lines(self.events_path, follow=follow, from_end=from_end, should_stop=should_stop):
             try:
                 ev = json.loads(ln)
             except ValueError:
