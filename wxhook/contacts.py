@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,8 +54,13 @@ class ContactStore:
         os.makedirs(self.cache_dir, exist_ok=True)
         self.plain_path = os.path.join(self.cache_dir, "contact_plain.db")
         self._conn = None
+        self._lock = threading.RLock()   # 接口线程和自动化引擎线程会同时查：同一个连接串行使用，重新解密时不被查询打断
 
     def refresh(self) -> str:
+        with self._lock:
+            return self._refresh()
+
+    def _refresh(self) -> str:
         src_dir = os.path.join(self.storage_root, "contact")
         dst_dir = os.path.join(self.cache_dir, "contact")
         os.makedirs(dst_dir, exist_ok=True)
@@ -76,17 +82,19 @@ class ContactStore:
 
     @property
     def conn(self) -> sqlite3.Connection:
-        if self._conn is None:
-            if not os.path.exists(self.plain_path):
-                self.refresh()
-            self._conn = sqlite3.connect(self.plain_path)
-            self._conn.row_factory = sqlite3.Row
-        return self._conn
+        with self._lock:
+            if self._conn is None:
+                if not os.path.exists(self.plain_path):
+                    self._refresh()
+                # check_same_thread=False：连接由多个线程共用，访问都收在上面这把锁里
+                self._conn = sqlite3.connect(self.plain_path, check_same_thread=False)
+                self._conn.row_factory = sqlite3.Row
+            return self._conn
 
     # ---- 查询 -------------------------------------------------------------
     def contacts(self, include_chatrooms: bool = True) -> list:
-        c = self.conn
-        rows = c.execute("select username, nick_name, remark, alias, local_type, delete_flag from contact").fetchall()
+        with self._lock:
+            rows = self.conn.execute("select username, nick_name, remark, alias, local_type, delete_flag from contact").fetchall()
         out = []
         for r in rows:
             if r["delete_flag"]:
@@ -101,6 +109,10 @@ class ContactStore:
         return {ct.username: ct for ct in self.contacts()}
 
     def chatrooms(self, with_members: bool = True) -> list:
+        with self._lock:
+            return self._chatrooms(with_members)
+
+    def _chatrooms(self, with_members: bool) -> list:
         c = self.conn
         cmap = self.contact_map()
         rooms = []

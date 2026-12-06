@@ -1,0 +1,10 @@
+Swagger UI 静态资源（本地托管，/docs 页面使用）
+
+版本:   swagger-ui-dist 5.36.0
+来源:   https://registry.npmmirror.com/swagger-ui-dist/-/swagger-ui-dist-5.36.0.tgz
+        （npm 包 swagger-ui-dist，经 npmmirror 镜像下载；上游 https://github.com/swagger-api/swagger-ui）
+校验:   sha512-Lt6/Kb0gXmLdiabLhvso4VdJP9V7qJWB0zh0gzeXUV3+CMOTzMmvpJRSXN7EAjfwixwmoi9ezDbLHiexC7lA9A==
+许可:   Apache-2.0（见 LICENSE / NOTICE / *.LICENSE.txt）
+
+只提取了 /docs 用到的文件：swagger-ui-bundle.js、swagger-ui.css、favicon-32x32.png。
+更新方法：从镜像取新版本的 tgz，核对 sha512 与镜像给出的 dist.integrity 一致后，替换这三个文件并改这里的版本号。

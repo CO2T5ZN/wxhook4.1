@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""wxhook.server — HTTP + WebSocket 服务（FastAPI）。
+r"""wxhook.server — HTTP + WebSocket 服务（FastAPI）。
 
 运行：python -m wxhook.server  （默认 127.0.0.1:8765；可用环境变量 WXHOOK_HOST/WXHOOK_PORT 修改）
       启动时默认禁用微信升级器保护 hook 版本（WXHOOK_BLOCK_UPDATE=0 关闭；改 Program Files 下
@@ -26,6 +26,17 @@
   WS   /ws/messages                推送解析后的实时消息（网关 hook 捕获的收发消息）；
                                    图片消息本身就是一条普通消息事件（含 CDN 信息），默认不再自动落盘；
                                    要不要在收到时就保存成文件由 /api/image/config 的 autosave 控制（默认关）。
+  GET  /docs                       Swagger 接口文档（静态资源随包本地托管在 /docs/static，不走 CDN）
+
+自动化（逻辑在 wxhook.automation，接口在 wxhook.api_automation；由服务启动时的 lifespan 启停）：
+  GET  /api/messages/recent        最近消息（面板展示字段）
+  GET/PUT  /api/autoreply/settings、/api/autoreply/keywords[/{id}]、/api/autoreply/ai，POST /api/autoreply/ai/test
+                                   自动回复：总开关、回复范围、黑白名单、关键词规则、AI 回复
+  GET/POST /api/schedule/tasks，GET /api/schedule/tasks/{id}，POST …/{id}/cancel   定时消息（一次性任务）
+  GET/PUT  /api/settings，POST /api/settings/notify/test   收到图片后自动下载、微信掉线通知（企微 / 钉钉 Webhook）
+
+跨来源访问：浏览器端（客户端界面）只放行 http://localhost:5173（开发）和 app://wxhook（打包后），
+需要别的来源用环境变量 WXHOOK_CORS_ORIGINS 追加（逗号分隔）。
 """
 from __future__ import annotations
 
@@ -33,23 +44,34 @@ import asyncio
 import json
 import os
 import queue
+import sys
 import threading
 import time
+import traceback
+from contextlib import asynccontextmanager
 from typing import Optional, Union
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html, swagger_ui_default_parameters
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import db as dbmod
+from . import keys as keysmod
 from . import wxenv
+from .api_automation import build_router
 from .client import GatewayClient, GatewayError
 from .files import FileError
 from .images import ImageError, VARIANTS
 from .parser import TYPE_IMAGE
 from .sendqueue import QueueLeaseError
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 数据目录（logs/）：开发时是仓库根；打包成 exe 后由客户端以 WXHOOK_APP_DIR 传入（可写目录），
+# 静态资源 STATIC_DIR 仍从包内取。
+ROOT = os.environ.get("WXHOOK_APP_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 TAGS_METADATA = [
     {"name": "运行状态", "description": "微信主进程 / 数据目录 / 数据库密钥 / 网关状态。"},
@@ -60,7 +82,61 @@ TAGS_METADATA = [
     {"name": "发送队列", "description": "查询发送队列：排队中 / 发送中 / 已发 / 失败（含原因）。"},
     {"name": "图片", "description": "按需保存或直接获取图片（微信私有 wxgf 自动转 jpg），以及收图自动补下载中图、自动落盘开关。"},
     {"name": "文件", "description": "按需保存文件消息（仅微信里已下载过的文件，明文缓存）。"},
+    {"name": "消息面板", "description": "最近收到的消息：服务启动后开始记录，内存里保留最近 500 条，字段已按面板展示整理。"},
+    {"name": "自动回复", "description": "总开关、回复范围与黑白名单、关键词规则、AI 回复。只处理收到的文本类消息，"
+     "同一会话 3 秒内不重复回复；命中关键词优先用关键词回复，其余消息才交给 AI。"},
+    {"name": "定时消息", "description": "一次性任务：到点后按联系人逐个入队，每个联系人按 文本 → 图片 → 文件 分别发送，"
+     "结果可按联系人查看。到点时服务没开，24 小时内补发。"},
+    {"name": "软件设置", "description": "收到图片后自动下载；微信掉线通知（企业微信 / 钉钉群机器人 Webhook）。"},
 ]
+
+_client: Optional[GatewayClient] = None
+_storage: Optional[str] = None
+_lock = threading.Lock()
+_engine = None
+_engine_lock = threading.Lock()
+
+
+def get_client() -> GatewayClient:
+    global _client
+    with _lock:
+        if _client is None:
+            _client = GatewayClient(ROOT, _storage_root(), persist_queue=True)   # 常驻进程：发送队列落盘，重启后接着发
+        return _client
+
+
+def get_engine():
+    """自动化引擎（首次调用时创建并启动）。数据目录读不到会抛 wxenv.StorageError，由接口的异常处理器回 503。"""
+    global _engine
+    with _engine_lock:
+        if _engine is None:
+            from .automation.engine import Engine
+            from .automation.store import Store
+            logs = os.path.join(ROOT, "logs")
+            eng = Engine(get_client(), Store(os.path.join(logs, "automation.db")), logs_dir=logs)
+            eng.start()
+            _engine = eng
+        return _engine
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    global _engine
+    try:
+        get_engine()
+    except Exception as e:  # noqa: BLE001 - 引擎起不来（比如数据目录读不到）不挡接口：状态查询仍可用，之后调接口时会再试
+        print("[automation] 自动化引擎未启动（%s: %s）" % (type(e).__name__, e), file=sys.stderr, flush=True)
+    yield
+    eng, _engine = _engine, None
+    if eng is not None:
+        eng.stop()
+
+
+def cors_origins() -> list:
+    """允许跨来源访问的来源：客户端界面（开发时的 Vite 地址、打包后的自定义协议），可用环境变量追加。"""
+    extra = [o.strip() for o in os.environ.get("WXHOOK_CORS_ORIGINS", "").split(",") if o.strip()]
+    return ["http://localhost:5173", "app://wxhook"] + extra
+
 
 app = FastAPI(
     title="wxhook — 微信消息收发接口",
@@ -71,10 +147,60 @@ app = FastAPI(
                 "- 实时接收走 WebSocket **`/ws/messages`**（推送解析后的收发消息事件，不在下方 HTTP 接口列表中）。\n"
                 "- 前提：微信已登录且网关已 attach（`research/gateway.py`）。读本地库的接口（通讯录 / 按需保存）需要数据库密钥。",
     openapi_tags=TAGS_METADATA,
+    docs_url=None,     # /docs 改为下面的自定义路由：Swagger UI 静态资源本地托管，不走 CDN
+    redoc_url=None,    # ReDoc 页面仍会从 CDN 加载脚本，国内访问很慢，默认不提供
+    lifespan=_lifespan,
 )
-_client: Optional[GatewayClient] = None
-_storage: Optional[str] = None
-_lock = threading.Lock()
+class _UnhandledErrors:
+    """接住接口里没被处理的异常，回 JSON 的 500（纯 ASGI，不经过 BaseHTTPMiddleware 的消息转发）。
+
+    框架默认的 500 是纯文本，而且不带跨来源响应头——界面只能看到"连不上网关"，看不出是网关自己出错了
+    （2026-12-05 AI 测试接口的 TypeError 就是这样被误报的）。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def _send(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        except Exception as e:  # noqa: BLE001 - 兜底：任何未处理的异常都不能让连接被直接断开
+            if started:
+                raise                # 响应头已经发出去了，改不成 500
+            traceback.print_exc()
+            response = JSONResponse(status_code=500, content={"detail": "网关处理出错（%s）：%s" % (type(e).__name__, e)})
+            await response(scope, receive, send)
+
+
+# 顺序不能反：Starlette 里后登记的中间件在最外层。先登记兜底、再登记跨来源，兜底返回的响应才会经过
+# 跨来源中间件补上响应头，界面才读得到原因（tests/test_server_errors.py 核对）。
+app.add_middleware(_UnhandledErrors)
+app.add_middleware(CORSMiddleware, allow_origins=cors_origins(),
+                   allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["*"])
+
+app.include_router(build_router(lambda: get_engine()))
+
+app.mount("/docs/static", StaticFiles(directory=os.path.join(STATIC_DIR, "swagger-ui")), name="swagger_static")
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_ui():
+    """Swagger 接口文档。脚本和样式来自 wxhook/static/swagger-ui（版本与来源见该目录的 VERSION.txt）。"""
+    return get_swagger_ui_html(openapi_url=app.openapi_url, title=app.title + " - Swagger UI",
+                               swagger_js_url="/docs/static/swagger-ui-bundle.js",
+                               swagger_css_url="/docs/static/swagger-ui.css",
+                               swagger_favicon_url="/docs/static/favicon-32x32.png",
+                               swagger_ui_parameters=swagger_ui_default_parameters)
 
 
 @app.exception_handler(wxenv.StorageError)
@@ -92,14 +218,6 @@ def _storage_root() -> str:
     if _storage is None:
         _storage = wxenv.storage_root()
     return _storage
-
-
-def get_client() -> GatewayClient:
-    global _client
-    with _lock:
-        if _client is None:
-            _client = GatewayClient(ROOT, _storage_root(), persist_queue=True)   # 常驻进程：发送队列落盘，重启后接着发
-        return _client
 
 
 class SendTextRequest(BaseModel):
@@ -212,6 +330,8 @@ def status():
     """返回微信主进程 PID、数据目录、数据库密钥进度（已解出/总数）、网关结果文件是否存在、当前 wxid 与适配版本。
 
     数据目录读不到时 `storage_error` 给出设置环境变量 `WXHOOK_STORAGE` 的引导（此接口本身仍返回 200）。
+    `db_keys_verified` 是 `[仍能解密的密钥数, 数据目录里的库数]`（每次现算，核对不了为 null）；
+    `queue` 是发送队列里排队中 / 发送中的条数（队列还没建过为 null）；`automation` 表示自动化引擎是否在运行。
     """
     logs = os.path.join(ROOT, "logs")
     storage = storage_err = None
@@ -221,16 +341,30 @@ def status():
         storage_err = str(e)
     self_wxid = wxenv.wxid_of(storage) if storage else ""
     solved = total = 0
-    if self_wxid:
-        keymap_path = os.path.join(dbmod.keys_dir(ROOT, self_wxid), "dbkeys_map.json")
-        if os.path.exists(keymap_path):
-            with open(keymap_path, encoding="utf-8") as f:
-                m = json.load(f)
-            total = len(m)
-            solved = sum(1 for v in m.values() if v.get("key"))
+    verified = None
+    keymap_path = os.path.join(dbmod.keys_dir(ROOT, self_wxid), "dbkeys_map.json") if self_wxid else ""
+    if self_wxid and os.path.exists(keymap_path):
+        with open(keymap_path, encoding="utf-8") as f:
+            m = json.load(f)
+        total = len(m)
+        solved = sum(1 for v in m.values() if v.get("key"))
+        try:
+            pages = dict(keysmod.load_db_pages(storage))
+            verified = [len(keysmod.valid_key_map(keymap_path, pages)), len(pages)]
+        except Exception:  # noqa: BLE001 - 核对不了就不给这一项，不影响状态查询
+            verified = None
+    queue_info = None
+    if _client is not None:         # 发送队列已经建过了才看，不为状态查询去建队列
+        try:
+            snap = _client.queue().snapshot()
+            queue_info = {"queued": len(snap["queued"]), "running": len(snap["running"])}
+        except Exception:  # noqa: BLE001
+            queue_info = None
     return {"weixin_pid": wxenv.main_pid(), "storage_root": storage, "storage_error": storage_err,
             "gateway_results_file": os.path.exists(os.path.join(logs, "gateway_result.jsonl")),
-            "db_keys": f"{solved}/{total}", "self_wxid": self_wxid, "dll_version": "4.1.12.55"}
+            "db_keys": f"{solved}/{total}", "db_keys_verified": verified, "self_wxid": self_wxid,
+            "dll_version": "4.1.12.55", "queue": queue_info,
+            "automation": bool(_engine is not None and _engine.running)}
 
 
 @app.get("/api/contacts", tags=["通讯录"], summary="联系人查询",

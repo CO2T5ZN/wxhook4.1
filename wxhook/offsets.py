@@ -7,6 +7,7 @@
 DLL_VERSION = "4.1.12.55"
 DLL_SIZE = 194903080
 DLL_SHA256 = "7ad9753d11c2baf5c900aac50ddf56a8170aa85c46129d661325ff88505befb1"
+DLL_DOWNLOAD_URL = "https://github.com/cscnk52/wechat-windows-versions/releases/tag/v4.1.12.55"   # 版本不符时给用户的下载地址
 
 OFFSETS = {
     # ---- 数据库密钥 ----
@@ -42,4 +43,4 @@ OFFSETS = {
     "MSG_atlist":   0x778,   # std::string，逗号分隔 wxid
 }
 
-__all__ = ["OFFSETS", "DLL_VERSION", "DLL_SIZE", "DLL_SHA256"]
+__all__ = ["OFFSETS", "DLL_VERSION", "DLL_SIZE", "DLL_SHA256", "DLL_DOWNLOAD_URL"]
