@@ -1,0 +1,217 @@
+/*
+ * Element Plus 主题覆盖：对齐原型的配色（主色 #0F766E）、圆角和字体。
+ * 只改 Element Plus 的 CSS 变量和少量组件外观，组件行为全部沿用 Element Plus。
+ */
+:root {
+  /* 主色及其深浅变体（Element Plus 用 light-3/5/7/8/9 和 dark-2 派生悬停、边框、底色） */
+  --el-color-primary: #0f766e;
+  --el-color-primary-light-3: #539a97;
+  --el-color-primary-light-5: #87bbb7;
+  --el-color-primary-light-7: #b7d6d4;
+  --el-color-primary-light-8: #cfe4e2;
+  --el-color-primary-light-9: #e7f1f1;
+  --el-color-primary-dark-2: #0c5e58;
+
+  --el-color-success: #1b7f4b;
+  --el-color-success-light-3: #5fa581;
+  --el-color-success-light-5: #8dbfa5;
+  --el-color-success-light-7: #bbd9c9;
+  --el-color-success-light-8: #d1e5db;
+  --el-color-success-light-9: #e8f2ed;
+  --el-color-success-dark-2: #16663c;
+
+  --el-color-warning: #8a5a00;
+  --el-color-warning-light-3: #ad8c4d;
+  --el-color-warning-light-5: #c5ad80;
+  --el-color-warning-light-7: #dcceb3;
+  --el-color-warning-light-8: #e8decc;
+  --el-color-warning-light-9: #f3eee6;
+  --el-color-warning-dark-2: #6e4800;
+
+  --el-color-danger: #ba1a1a;
+  --el-color-danger-light-3: #cf5f5f;
+  --el-color-danger-light-5: #dd8d8d;
+  --el-color-danger-light-7: #eababa;
+  --el-color-danger-light-8: #f1d1d1;
+  --el-color-danger-light-9: #f8e8e8;
+  --el-color-danger-dark-2: #951515;
+  --el-color-error: #ba1a1a;
+  --el-color-error-light-3: #cf5f5f;
+  --el-color-error-light-5: #dd8d8d;
+  --el-color-error-light-7: #eababa;
+  --el-color-error-light-8: #f1d1d1;
+  --el-color-error-light-9: #f8e8e8;
+  --el-color-error-dark-2: #951515;
+
+  --el-color-info: #6f7975;
+  --el-color-info-light-3: #9aa19e;
+  --el-color-info-light-5: #b7bcba;
+  --el-color-info-light-7: #d4d7d6;
+  --el-color-info-light-8: #e2e4e4;
+  --el-color-info-light-9: #f2f2f2;
+  --el-color-info-dark-2: #59615e;
+
+  --el-text-color-primary: #171d1b;
+  --el-text-color-regular: #3f4945;
+  --el-text-color-secondary: #3f4945;
+  --el-text-color-placeholder: #8a938f;
+  --el-text-color-disabled: #bec9c4;
+
+  --el-border-color: #6f7975;
+  --el-border-color-light: #bec9c4;
+  --el-border-color-lighter: #bec9c4;
+  --el-border-color-extra-light: #dde5e1;
+  --el-border-color-dark: #3f4945;
+  --el-border-color-darker: #171d1b;
+
+  --el-fill-color: #e4ece8;
+  --el-fill-color-light: #edf2ef;
+  --el-fill-color-lighter: #f6f9f7;
+  --el-fill-color-extra-light: #fafcfb;
+  --el-fill-color-blank: #ffffff;
+  --el-bg-color: #ffffff;
+  --el-bg-color-page: #edf2ef;
+  --el-bg-color-overlay: #ffffff;
+
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 6px;
+  --el-border-radius-round: 20px;
+
+  --el-font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', system-ui,
+    sans-serif;
+  --el-font-size-base: 14px;
+  --el-mask-color: rgba(0, 0, 0, 0.4);
+  --el-box-shadow-light: 0 6px 24px rgba(23, 29, 27, 0.12);
+  --el-box-shadow: 0 12px 40px rgba(23, 29, 27, 0.18);
+}
+
+/* ---- 按钮：原型是胶囊形（高 40、圆角 20、字重 500）；小号 32 高 ---- */
+.el-button {
+  height: 40px;
+  padding: 0 22px;
+  border-radius: 20px;
+  font-weight: 500;
+}
+.el-button--small {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+  border-radius: 16px;
+}
+.el-button + .el-button {
+  margin-left: 10px;
+}
+/* tonal：浅色底 + 深色字（原型里"选择联系人""稍后再说"这类次级操作） */
+.el-button.tonal {
+  --el-button-bg-color: var(--secondary-container);
+  --el-button-text-color: var(--on-secondary-container);
+  --el-button-border-color: transparent;
+  --el-button-hover-bg-color: #c3ddd6;
+  --el-button-hover-text-color: var(--on-secondary-container);
+  --el-button-hover-border-color: transparent;
+  --el-button-active-bg-color: #b7d4cc;
+  --el-button-active-text-color: var(--on-secondary-container);
+  --el-button-active-border-color: transparent;
+  --el-button-disabled-text-color: rgba(13, 31, 27, 0.38);
+  --el-button-disabled-bg-color: var(--secondary-container);
+  --el-button-disabled-border-color: transparent;
+}
+/* 提示条里的主按钮跟着提示条的配色走 */
+.guide .el-button--primary {
+  --el-button-bg-color: var(--primary);
+  --el-button-text-color: var(--on-primary);
+  --el-button-border-color: var(--primary);
+  --el-button-hover-bg-color: #10857c;
+  --el-button-hover-text-color: var(--on-primary);
+  --el-button-hover-border-color: #10857c;
+}
+.guide.err .el-button--primary {
+  --el-button-bg-color: var(--error);
+  --el-button-text-color: #fff;
+  --el-button-border-color: var(--error);
+  --el-button-hover-bg-color: #c43030;
+  --el-button-hover-border-color: #c43030;
+}
+
+/* ---- 开关：主色 / 描边色，轨道比默认略宽（原型是 52 宽）；圆钮里的对勾用 inline-prompt ---- */
+.el-switch {
+  --el-switch-on-color: var(--primary);
+  --el-switch-off-color: var(--outline);
+}
+.el-switch__core {
+  min-width: 52px;
+}
+
+/* ---- 弹窗：原型是大圆角、浅灰绿底 ---- */
+.el-dialog {
+  border-radius: 20px;
+  background: #f0f5f2;
+  padding: 0;
+  overflow: hidden;
+}
+.el-dialog__header {
+  padding: 20px 16px 8px 24px;
+  margin-right: 0;
+}
+.el-dialog__title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--on-surface);
+}
+.el-dialog__body {
+  padding: 16px 24px;
+}
+.el-dialog__footer {
+  padding: 12px 24px 20px;
+}
+.el-dialog__headerbtn {
+  top: 14px;
+  right: 12px;
+  width: 40px;
+  height: 40px;
+}
+.el-dialog__headerbtn .el-dialog__close {
+  color: var(--on-surface-variant);
+}
+
+/* ---- 输入类：圆角 8、高 44（原型字段尺寸） ---- */
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  border-radius: var(--r-sm);
+}
+.el-input__inner {
+  height: 44px;
+}
+.el-select__wrapper {
+  min-height: 44px;
+}
+.el-date-editor.el-input,
+.el-date-editor.el-input__wrapper {
+  height: 44px;
+}
+.el-textarea__inner {
+  min-height: 96px !important;
+  line-height: 1.5;
+  padding: 10px 14px;
+}
+.el-input__inner::placeholder,
+.el-textarea__inner::placeholder {
+  color: var(--outline);
+}
+
+/* ---- 分页 ---- */
+.el-pagination {
+  --el-pagination-button-bg-color: transparent;
+  justify-content: flex-end;
+}
+
+.el-message {
+  border-radius: 10px;
+  background: #2b3230;
+  border-color: #2b3230;
+  color: #fff;
+}
+.el-message .el-message__content {
+  color: #fff;
+}

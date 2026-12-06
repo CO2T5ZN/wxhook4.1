@@ -1,0 +1,41 @@
+{
+  "name": "wxhook-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "wxhook 桌面客户端（Electron + Vue 3 + Element Plus）",
+  "author": "wxhook",
+  "main": "./out/main/index.js",
+  "packageManager": "pnpm@11.20.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "postinstall": "node scripts/install-electron.mjs",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "icons": "electron scripts/make-icons.mjs",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && vue-tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "start": "pnpm build && electron-vite preview",
+    "dist": "electron-builder --dir"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "element-plus": "^2.14.9",
+    "pinia": "^3.0.4",
+    "vue": "^3.5.47",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^4.0.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^3.2.7",
+    "vue-tsc": "^2.2.12"
+  }
+}
