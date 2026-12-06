@@ -3,6 +3,20 @@
 微信 Windows 版的**消息收发接口**：HTTP 发送消息、WebSocket 实时接收消息，供自己的程序（客服机器人、通知系统、对账脚本等）调用。
 不模拟点击、不做屏幕识别，消息的收发都由微信自身完成，稳定性与微信一致。
 
+## 界面预览
+
+**消息**：实时接收（最近 50 条），自动区分群聊 / 单聊与发言人，文本、图片、文件、小程序、引用都有对应展示，图片可点开看大图。
+
+![消息面板](static/wxhook-消息面板.png)
+
+**自动回复**：总开关 → 回复范围（所有人 / 所有群聊 / 只回复白名单 / 不回复黑名单）→ 关键词回复 → AI 回复，逐层收敛；命中关键词优先，其余交给 AI。
+
+![自动回复](static/wxhook-自动回复.png)
+
+**定时消息**：一次性任务，到点自动加入发送队列；逐联系人回填发送结果，可查记录、可取消。
+
+![定时消息](static/wxhook-定时消息.png)
+
 ## 功能总览
 
 ### 实时接收（WebSocket）
@@ -39,6 +53,31 @@
 - **运行状态查询**（微信进程 / 接口服务 / 授权状态）
 - 行为开关：自动补下载中图（默认开）、收到图片自动落盘（默认关）
 - **发送队列与限速**（见上），单线程逐条发送
+- **环境检测**：`python -m wxhook.envcheck --json` 一次查出微信安装目录、版本是否符合、进程、升级器、数据目录和密钥情况
+- **接口文档**：<http://127.0.0.1:8765/docs>（Swagger，静态资源随项目分发，不依赖外网 CDN）
+
+### 自动化（接口服务内置，配套桌面客户端）
+
+以下功能由接口服务在后台执行，桌面客户端只是管理界面；每一项也都能直接调接口：
+
+- **自动回复**：总开关 → 回复范围（回复所有人 / 回复所有群聊 / 只回复白名单 / 不回复黑名单，名单从联系人里勾选）
+  - **关键词回复**：关键词和回复内容一一对应，收到的消息里包含关键词就回复（不区分大小写）
+  - **AI 回复**：填 API Base URL、消息格式（OpenAI 兼容 / Anthropic / Gemini）、模型、API Key；内置提示词可改。会带上该会话最近 10 条、30 分钟内的消息作上下文。接口限流（HTTP 429）时每 3 秒自动重试，一条消息从第一次请求起连同重试不超过 120 秒；"测试连接"也是同样的策略
+  - 命中关键词优先用关键词回复，其余消息才交给 AI；同一会话 3 秒内不重复回复；只回复别人发来的消息
+- **定时消息**：一次性任务。选好联系人（可多选）和时间，内容支持文本、图片、文件任意组合，到点后自动加入发送队列，按 文本 → 图片 → 文件 分别发送；每个联系人都有成功 / 失败记录。到点时服务没开着，24 小时内补发，超过则记为失败
+- **最近消息**：接口服务启动后收到的消息（内存里保留最近 500 条），供面板显示
+- **微信掉线通知**：检测到微信退出或连接断开时，通过企业微信 / 钉钉群机器人发一条通知（一次掉线只发一条）
+
+### 桌面客户端（`client/`，Electron + Vue 3 + Element Plus）
+
+- 打开即检测本机微信：没检测到就引导选择安装目录，版本不符给出 **4.1.12.55** 的下载地址
+- 检测通过后停在启动页，点**立即开始**才启动连接服务和接口服务；**已经在运行的直接复用，不会重复启动**（两份连接服务同时注入会让微信崩溃）
+- 本地没有解密密钥时，先说明原因、征得同意后再重启微信捕获，过程分步实时反馈
+- 四个页面：消息（最近 50 条，实时更新，图片缩略图可点开）、自动回复、定时消息、软件设置
+- 窗口标题栏是应用自己画的，没有系统自带的控制条：左上角是品牌标识，右上角是最小化 / 最大化 / 关闭；顶部这一条可以拖动窗口，双击最大化，拖到屏幕边缘照样分屏
+- 弹窗都在窗口中居中，内容多时只在弹窗内部滚动（标题和底部按钮不动）；滚动条是细线样式，鼠标移到可滚动的区域上才显示
+- 程序图标是一个简约风的机器人；窗口、任务栏、托盘和界面里用的是同一个图样
+- **点关闭不是退出**：窗口收进托盘，连接器、网关和自动回复照常在后台运行。单击托盘图标（或再启动一次客户端）把窗口找回来；在托盘图标上右键 →**退出**，确认后才真正退出。Windows 11 上新的托盘图标默认收在通知区域的溢出菜单里
 
 ## 接口一览
 
@@ -56,6 +95,14 @@
 | GET | `/api/image?to=&svrid=&variant=` | 同上，直接返回图片文件内容 |
 | POST | `/api/file/save` | 按需保存文件：`{to, svrid, out_dir?}` → 返回 `path` |
 | GET / POST | `/api/image/config` | 开关：`auto: 0\|1` 自动补下载中图（默认开）；`autosave: true\|false` 收到图片自动落盘（默认关） |
+| GET | `/api/messages/recent?limit=&source=` | 最近消息（面板用，最新的在前；`source` 可选 all / group / private） |
+| GET / PUT | `/api/autoreply/settings` | 自动回复：`enabled`、`scope`（all / group / whitelist / blacklist）、`whitelist`、`blacklist`、`keyword_enabled` |
+| GET / POST / PUT / DELETE | `/api/autoreply/keywords`、`/api/autoreply/keywords/{id}` | 关键词规则：查列表、添加、修改、删除 |
+| GET / PUT、POST | `/api/autoreply/ai`、`/api/autoreply/ai/test` | AI 回复配置；用给定或已保存的配置测试连接 |
+| GET / POST、GET、POST | `/api/schedule/tasks`、`/api/schedule/tasks/{id}`、`/api/schedule/tasks/{id}/cancel` | 定时任务：列表 / 创建、详情（逐联系人结果）、取消 |
+| GET / PUT、POST | `/api/settings`、`/api/settings/notify/test` | 软件设置（自动下载、掉线通知的渠道和 Webhook）；发测试通知 |
+| GET | `/api/automation/log` | 自动回复、定时任务、掉线通知的动作记录 |
+| GET | `/docs` | 接口文档（Swagger） |
 | WS | `/ws/messages` | 实时消息推送 |
 
 所有接口返回 JSON；`to` 都填会话 ID（私聊为对方 wxid，群聊为 `xxx@chatroom`）。
@@ -77,6 +124,20 @@
 # 3) 可选：实时观察推送
 .venv\Scripts\python.exe scripts\ws_watch.py
 ```
+
+**方式二：桌面客户端**（推荐日常使用，需要 Node.js 22，自带 corepack）。第一次使用先装依赖，之后一条命令启动：
+```powershell
+cd client
+corepack pnpm install        # 仅第一次：下载依赖和 Electron（二进制走国内镜像，约 100MB）
+corepack pnpm start          # 编译并启动客户端；客户端会自己启动上面第 1、2 步的两个进程
+```
+
+环境检测通过后客户端停在启动页，点"立即开始"才会启动连接服务和接口服务并进入主界面。启动时如果发现连接服务 / 接口服务已经在运行，会直接复用；退出客户端时只结束它自己启动的进程。
+如果 8765 端口上跑的是旧版本的接口服务，客户端会提示并可以在确认后结束它、换成当前版本。
+关闭窗口只是收进托盘（见上文桌面客户端一节），要退出用托盘图标上的右键菜单。
+开发界面用 `corepack pnpm dev`（改动即时生效，同样会启动连接服务和接口服务）。
+
+**方式三：发布版（免装 Python / Node）**：从 Releases 下载 `wxhook-v<版本>-win64.zip`，解压到**可写**目录（程序要在自己目录下写 `logs/`），运行 `wxhook.exe`。包里是打包好的客户端和三个命令行程序（`resources/bin/`：网关 `wxhook-server.exe`、连接器 `wxhook-gateway.exe`、环境检测 `wxhook-envcheck.exe`），客户端会自己拉起前两个。自己发布新版本：`.venv\Scripts\python.exe scripts\build_release.py`（先 PyInstaller 打三个 exe，再 electron-builder 打客户端，产出 `client/dist/wxhook-v<版本>-win64.zip`）。
 
 ## 使用示例
 
@@ -139,6 +200,8 @@ curl http://127.0.0.1:8765/api/file/save `
  "image":{"aes_key":"…","cdn_big_url":"…","cdn_mid_url":"…","cdn_thumb_url":"…","md5":"…"}}
 ```
 
+`username` 始终是会话 ID（私聊为对方 wxid，群聊为 `xxx@chatroom`）。`direction` 为 `out` 的除了本机界面发出的消息，也包括你在手机等其它设备发出、同步到电脑的消息。
+
 ## 命令行小工具
 
 ```
@@ -146,6 +209,7 @@ scripts\send_check.py text|file|image|quote <to> <内容>   # 发送并自动核
 scripts\image_save.py <to> <svrid> [--out 目录]           # 按需保存图片
 scripts\file_save.py <to> <svrid> [--out 目录]            # 按需保存文件
 scripts\ws_watch.py                                        # 实时打印推送
+python -m wxhook.envcheck --json                          # 环境检测（加 --exe 指定微信安装目录）
 ```
 
 ## 注意事项
@@ -153,17 +217,24 @@ scripts\ws_watch.py                                        # 实时打印推送
 - 本项目只应操作**自己的微信账号**；收到的消息内容归属对方，注意隐私与合规，勿用于骚扰或批量营销。
 - 微信版本升级后接口可能失效，建议锁定当前版本并关闭微信自动升级。
 - 杀毒软件可能拦截与微信建立连接，首次使用建议把本项目目录加入信任区。
-- 断开恢复：微信或接口服务重启后，重新执行"快速开始"的第 1、2 步即可（断开记录在 `logs\gateway_status.txt`）。
+- 断开恢复：微信或接口服务重启后，重新执行"快速开始"的第 1、2 步即可（断开记录在 `logs\gateway_status.txt`）；用桌面客户端时重新打开客户端即可。
+- 自动回复 / 定时消息 / AI 回复默认都是**关闭**的，要在界面或接口里明确打开；AI 的 API Key 和群机器人的 Webhook 地址**明文**保存在本机 `logs\automation.db`，不要把这个文件发给别人。
+- 群聊里打开"回复所有人 / 回复所有群聊"后，AI 会对范围内**每一条**消息都回复，使用前先确认这是否是你想要的。
 
 ## 项目组成（面向维护者）
 
 | 部分 | 文件 | 说明 |
 |---|---|---|
-| Python 包 | `wxhook/` | 数据库解密、消息解析、联系人、图片/文件按需保存、网关客户端、HTTP 服务 |
+| Python 包 | `wxhook/` | 数据库密钥与解密（`db.py`、`keys.py`）、消息解析、联系人、图片/文件按需保存、网关客户端、发送队列、环境检测（`envcheck.py`）、HTTP 服务 |
+| 自动化引擎 | `wxhook/automation/` | 设置存储、最近消息、自动回复（关键词 / AI）、定时任务、掉线通知；随接口服务启动 |
 | 常驻连接服务 | `research/gateway.py` + `gateway.js` | 与微信建立连接：捕获收发消息、提供发送与按需下载能力 |
-| 接口服务 | `wxhook/server.py` | FastAPI HTTP + WebSocket |
+| 接口服务 | `wxhook/server.py`、`wxhook/api_automation.py` | FastAPI HTTP + WebSocket，Swagger 静态资源在 `wxhook/static/` |
+| 桌面客户端 | `client/` | Electron 主进程 / 预加载 / Vue 界面；`client/build/` 是程序图标的位图（图样在 `client/src/shared/robot-icon.mjs`，改了之后 `corepack pnpm icons` 重新生成）；`client/tests/` 是单元测试和对着假网关的界面验收脚本 |
+| 发布打包 | `packaging/`、`scripts/build_release.py`、`client/electron-builder.yml` | PyInstaller 打三个命令行 exe（网关 / 连接器 / 环境检测，共享一份运行时），electron-builder 打客户端目录版，一条命令组装发布 zip |
 | 调试探针 | `research/` 其它脚本 | 仅维护者调试用（会让微信不稳定，勿日常使用） |
-| C++ 版连接服务 | `core/` | 规划中：替代当前方案 |
 | 逆向工具 | `scripts/wxpe.py` 等 | 仅维护者用 |
+| 界面原型 | `prototype/index.html` | 评审用的静态原型，客户端的视觉与交互以它为准 |
+
+测试：`python -m pytest`（服务端）、`cd client && corepack pnpm test`（客户端）。
 
 技术细节、当前进度与已知问题见 [STATUS.md](STATUS.md)。

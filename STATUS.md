@@ -9,7 +9,7 @@
 |---|---|---|
 | (a) 获取联系人 | ✅ | 22/23 库密钥；`GET /api/contacts`、`/api/chatrooms` |
 | (b) 实时监听消息 | ✅ **已验证** | hook `AddMessageListToDBForSync`，来消息毫秒级推送到 `WS /ws/messages`；手机发的文本/图片/引用/@ 与真实来消息均实测通过 |
-| (c) 私聊/群聊 + 发言人 | ✅ | `is_group`、`sender`；群消息用 `MessageInfo+0x58` 实际发言人 |
+| (c) 私聊/群聊 + 发言人 | ✅（12-05 修正） | `is_group`、`sender`；群消息用 `MessageInfo+0x58` 实际发言人。**12-05 发现并修正**：解析收到的消息时把 `to` 当成了会话（实际是自己），详见第八节 8.4 |
 | (d) @ 与引用识别 | ✅ **已验证** | 来消息：`at_users`、`quote{svrid,display_name,content,…}` 实测通过 |
 | (e) 图片 CDN 地址 | ✅ **已验证** | 来消息实测拿到 `cdn_mid_url / cdn_thumb_url / aes_key / encry_ver / md5 / length / 宽高`（HD 的 `cdnbigimgurl` 要等上传完成才出现在 msgsource） |
 | 本机发出的消息捕获 | ✅ **已验证** | `ProcessOne` 捕获；电脑端发的图片（md5 + msgsource）/ 文件（appmsg XML）/ 引用（quote 字段）/ @（atlist）实测通过 |
@@ -88,6 +88,8 @@ TextMessage 的引用部分 = 基类里的嵌套结构 N（+0x1F0，构造时清
 MediaMessage (vt 0x8C65288)  +0x1F8 appmsg XML(文件)  +0x218 msgsource  +0x2C0 文件名  +0x300 md5   （流水线里由图片/文件对象转换而来）
 MessageInfo (vt 0x88F5F18, 0x2E0 字节，按值放在 vector 里)
    +0x0C u32 类型  +0x10 u32 子类型   +0x18 发送人  +0x38 会话  +0x58 实际发言人
+     （同步路径上的实测语义：+0x18 是发消息的一方、+0x38 是收消息的一方。别人发来的消息 +0x18 才是会话、+0x38 是自己；
+       自己在别的设备上发出、同步过来的正相反；群消息的 +0x18 恒为群 ID、+0x58 是实际发言人。2026-12-05，107 条样本）
    +0x148 svrid  +0x150 创建时间ms  +0x160 创建时间s  +0x164 是否本机发送  +0x168 status(1 发送中/2 本机已发/3 同步到)
    +0x180 正文  +0x1C0 msgsource          ← 同步路径（接收）上这条记录自包含
 ```
@@ -172,17 +174,21 @@ MessageInfo (vt 0x88F5F18, 0x2E0 字节，按值放在 vector 里)
 ### 3.7 WS 事件字段
 `direction(in/out) username is_group sender type subtype kind text at_users at_all at_me quote{svrid,from_user,chat_user,display_name,content,create_time,type} image{cdn_big_url,cdn_mid_url,cdn_thumb_url,cdn_big_url_pd,…,aes_key,encry_ver,md5,length,hd_length,width,height} file{name,size,cdn_url,aes_key,md5,ext} svrid create_time status raw_content msg_source`
 本机发出的图片/文件（流水线处理前）另有：`local_path file_name file_size`；此时 `image` 为 `{local_path,file_name,size}`，`file` 为 `{name,size}`。
+`username` 恒为会话 ID；`direction` 为 `out` 的除了本机界面发出的，也包括自己在别的设备上发出、同步过来的消息（按发出方向处理，自动回复不响应）。`GatewayClient.parse_hook_message` 负责把 hook 的 `from / to / sender / talker` 换算成这两个字段（`tests/test_hook_message.py`）。
 
 ## 四、目录结构
 
 ```
-wxhook/            Python 包：db.py（密钥/快照/解密）、messages.py（消息库读取）、contacts.py、parser.py、client.py（网关 RPC + 事件流 + send_text/send_file/send_image/send_quote）、sendqueue.py（发送队列 / 限速 / SQLite 持久化）、updateblock.py（禁用升级器）、server.py、offsets.py
+wxhook/            Python 包：db.py（密钥/快照/解密）、keys.py（密钥文件的加载与校验）、messages.py（消息库读取）、contacts.py、parser.py、client.py（网关 RPC + 事件流 + parse_hook_message + send_text/send_file/send_image/send_quote）、sendqueue.py（发送队列 / 限速 / SQLite 持久化）、updateblock.py（禁用升级器）、envcheck.py（环境检测）、server.py、api_automation.py（自动化的 HTTP 接口）、offsets.py
+wxhook/automation/ 自动化引擎：store.py（设置 / 关键词 / 任务，logs/automation.db）、engine.py（事件线程 + 定时线程）、autoreply.py、ai.py、scheduler.py、notify.py、recent.py、audit.py、http.py
+wxhook/static/     Swagger 静态资源（/docs 不依赖外网 CDN）
+client/            桌面客户端（Electron + Vue 3 + Element Plus，TypeScript）：src/main（窗口、环境检测、两个进程的启动与复用）、src/preload、src/renderer（启动页 + 四个页面）、tests/（Vitest 单测 + 对着假网关的界面验收脚本）
 research/          gateway.py + gateway.js（生产网关）、livetrace.js（调试探针）、uimap.js（界面发送链探针）、quotebuild.js（引用探针，带异常回溯）、dlreq.js / dltrace.js（图片下载探针）、sethooks.py、其它历史脚本
 scripts/           ws_watch.py（实时打印 WS 推送）、send_check.py（发送并核对，含引用）、media_check.py（只构造不发送）、quote_build.py / quote_template.py（引用探针客户端）、demo_samples.py、deepview.py、
                    uimap_view.py、callwalk.py（调用图）、wxpe.py、sigport.py、thread_stacks.py、recover.ps1、click_real.ps1、list_windows.ps1
-tests/             25 个测试通过（含 test_images.py、test_sendqueue.py 的持久化 / 子进程强杀恢复）
+tests/             183 个测试通过（含 test_images.py、test_sendqueue.py 的持久化 / 子进程强杀恢复、test_hook_message.py 的会话与方向、test_transports.py 的真实发送函数、test_server_errors.py 的兜底 500、test_ai.py 的限流重试）
 samples/           测试用的小文件（hello_wxhook.txt、wxhook_test.png、测试文件-wxhook.txt）；本机当前没有这个目录
-logs/              gateway_events.jsonl（消息事件）、gateway_trace.jsonl、dbkeys*.json（**敏感**）、send_queue.db（发送队列镜像，同目录的 .lock 是进程独占锁）
+logs/              gateway_events.jsonl（消息事件）、gateway_trace.jsonl、dbkeys*.json（**敏感**）、send_queue.db（发送队列镜像，同目录的 .lock 是进程独占锁）、automation.db（自动化设置：含 AI Key 和 Webhook 地址，**敏感**）、automation.jsonl（自动化动作记录）
 work/              cache/*_plain.db（**敏感**）、callgraph.npz
 ```
 
@@ -210,3 +216,204 @@ work/              cache/*_plain.db（**敏感**）、callgraph.npz
 **现象**：仅通过 API（sendobj 路径）发送时，微信 UI 弹黑色半透明 toast"发送失败"（约 2 秒消失）；手动发送不弹。**消息实际发送成功**（服务器正常分配 server_id、解密库 status=2）。
 **根因**：sendobj 走的是 `send_message(list, params)` 内部发送入口，params 的回调参数 C 为 0x40 空对象（无虚表，gateway.js 原始配方即如此）；发送任务完成后 UI 层取结果回调失败/缺失 → 误判"发送失败"弹 toast。DB 层（status=2 + server_id 正常）不受影响。
 **修复方向**：逆向 `create_param2 (0xE960)` 的 A/B/C 三回调参数语义，补齐 C 的正确构造（或对齐界面发送路径的完整 params）。当前可忽略：消息可靠性不受影响，仅为 UI 提示误报。
+
+## 八、桌面客户端与自动化（2026-12-05）
+
+用户看过原型（`prototype/index.html`）后定方案：**Electron 壳 + Vue 3 + Element Plus**（Flutter 不能渲染 Vue 组件；Element UI 只支持 Vue 2，Vue 3 对应 Element Plus）。自动回复 / AI 回复 / 定时消息 / 掉线通知的**逻辑放在接口服务里**，客户端只做界面和进程管理；第一期**从项目目录启动**，不做安装包。
+
+### 8.1 怎么跑
+```powershell
+cd client
+corepack pnpm install      # 第一次。pnpm 不在 PATH 上，统一用 corepack pnpm；Electron 二进制由 scripts/install-electron.mjs 走镜像下载
+corepack pnpm start        # 编译并启动
+corepack pnpm dev          # 开发：改动即时生效
+corepack pnpm test         # 客户端单元测试（Vitest）
+corepack pnpm typecheck    # tsc + vue-tsc
+corepack pnpm icons        # 改了图标图样（src/shared/robot-icon.mjs）后重新生成 build/ 下的位图
+```
+- 客户端启动流程：`python -m wxhook.envcheck --json` → 检测通过后**停在启动页，等用户点"立即开始"**（12-06 起，见 8.8；这一屏还可以"重新检测"）→ 启动 `python -m wxhook.server`（`WXHOOK_PORT` 跟随客户端端口，默认 8765）→ 启动 `research/gateway.py auto 0 --no-restart`。
+  - 端口上已有**当前版本**的接口服务、或已有连接器在跑：直接复用。已有连接器时绝不再起一份（`procs.ts` 的 `startConnector` 每次都现查一遍进程，是硬保护）。
+  - 端口上是**旧版本**的接口服务（`/openapi.json` 缺客户端要的接口，或没开放给界面来源的跨来源访问）：不进主界面，写明缺什么；用户确认后结束监听端口的进程（只认 `python.exe / pythonw.exe`，别的程序不碰），再启动新版本。
+  - 没有可用密钥时连接器以退出码 3 结束（`--no-restart`），界面征得同意后才重启微信捕获。
+  - 退出客户端只结束它自己启动的进程（`taskkill /F /T`，因为 venv 的 python.exe 是跳板）。
+  - **关窗口不等于退出**（12-06 起，见 8.11）：点关闭只是收进托盘，程序继续在后台运行；从托盘右键菜单"退出"，确认后才真正退出。再启动一次客户端会把收在托盘里的窗口找回来。
+- 联调用的环境变量：`WXHOOK_CLIENT_PORT`（换端口，界面跟着走）、`WXHOOK_CLIENT_NO_SPAWN=1`（只检测，不启动也不结束任何进程）、`WXHOOK_ROOT` / `WXHOOK_PYTHON`（指定项目目录或解释器）、`WXHOOK_CLIENT_DEVTOOLS=1`（开 DevTools）、`WXHOOK_CLIENT_USER_DATA=<目录>`（给验证实例一个独立的数据目录，单实例锁就不和用户正开着的实例冲突；**必须和 `WXHOOK_CLIENT_NO_SPAWN=1` 一起用**，见 8.9）、`WXHOOK_CLIENT_DEBUG_HOOKS=1`（把托盘菜单"退出"背后的动作和主窗口挂到主进程的 `globalThis.__wxhook` 上，配合 `--inspect=<端口>` 让验收脚本能调它们，见 8.11）、`WXHOOK_NATIVE_INPUT=1`（窗口场景用真实鼠标点两下，会短暂占用真实光标，见 8.12）。
+- 窗口没有系统标题栏（Windows / Linux，见 8.9）：顶部 36px 是拖动区域，右上角是界面自己画的最小化 / 最大化 / 关闭。
+
+### 8.2 自动化引擎要点（`wxhook/automation/`）
+- 存储：`logs/automation.db`（SQLite，WAL）。默认全部关闭：自动回复关、AI 关、掉线通知关；`auto_download` 默认开。
+- 自动回复判定顺序：方向必须是收到（`direction == "in"`）→ 总开关 → 回复范围（`in_scope`）→ 同会话 3 秒冷却 → 关键词（包含即命中，不区分大小写，多条命中取最早添加的）→ AI（带该会话最近 10 条、30 分钟内的消息作上下文；`MAX_TOKENS=500`、回复截到 2000 字；同一会话上一次回复还没生成完时，新消息不再触发 AI）。只处理 `text` / `quote` 两种消息。
+- AI 接口限流（HTTP 429）自动重试（12-06 上线，见 8.7）：每 3 秒一次，一条消息从第一次请求起连同重试不超过 120 秒。等回复期间如果 AI 回复被关掉、回复范围变了或服务要停了，这条回复不再发出（流水账记 `skipped`）；发生过重试的回复在流水账里带 `retries` 次数。
+- 定时任务：每联系人按 文本 → 图片 → 文件 入队，上一条有结果再发下一条；任一条失败则该联系人停止，余下标 `skipped`。到点时服务没开：24 小时内补发，超过标 `failed`。
+- 掉线通知：每 5 秒看 `wxenv.main_pid()` 和 `logs/gateway_status.txt` 新增的 `detached` 行；首次只记初始状态，一次掉线只发一条，两条通知至少间隔 60 秒。Webhook 按前缀校验（企微 `qyapi.weixin.qq.com/cgi-bin/webhook/`、钉钉 `oapi.dingtalk.com/robot/send`），防两渠道填反。
+- 引擎起不来（比如 `logs/` 不可写）：接口服务照常工作，自动化接口返回 503，`/api/status` 的 `automation` 为 false。
+- 动作记录：`logs/automation.jsonl`（自动回复、任务开始结束、掉线通知），`GET /api/automation/log` 读末尾若干条。
+
+### 8.3 验证记录（均为实际运行的结果）
+| 项目 | 结果 |
+|---|---|
+| 服务端 pytest | 183 通过、2 跳过 |
+| 客户端 Vitest | 47 通过（标准输出解析、启动状态机、展示规则、旧版服务判定、netstat 解析、关窗口 / 退出的去向与托盘菜单） |
+| 对着假网关（`client/tests/mock_gateway.py`）的界面 DOM 断言 | 四个页面与弹窗 67 条全过（构建版与 `electron-vite dev` 各跑一遍）；"端口上是旧版服务"引导 9 条全过；启动流程与主界面骨架 23 条全过（12-06 加"立即开始"和自绘标题栏后重跑）；窗口按钮 18 条全过（位置、拖动区域、悬停样式、最小化 / 最大化 / 还原，状态向操作系统核对；**系统命中测试与真实鼠标端到端** 12-06 加入，见 8.12；点关闭收进托盘之后再退出）；弹窗与滚动条 36 条全过（12-06，见 8.10，改动前同一套断言只过 6 条）；程序图标与托盘 14 条全过（12-06，见 8.11）；图标文件缺失时关闭即退出 3 条全过 |
+| 真实环境（客户端自己拉起两个进程） | 正常启动 15 条全过；"识别旧版服务 → 确认 → 替换" 17 条全过；修复 8.4 后收到的群消息显示为 群聊 + 群名 + 发言人。**这是 12-05 的结果**；12-06 加"立即开始"后 `accept_real.mjs` 已同步更新（改用 `enterWhenReady` 点按钮），但只做了语法检查，没有在真实环境重跑 |
+| 退出客户端 | 它启动的网关、连接器全部结束，端口释放，无 electron 残留，微信不受影响 |
+| `corepack pnpm start` / `electron-vite dev` | 两个脚本都实际启动过 |
+| 定时消息真实发送（用户确认后，18:43） | 经界面新建任务（给文件传输助手发一条文本）→ 18:43:00 到点入队、队列条目 `sent`、18:43:02 任务完成（联系人数 1 / 成功 1 / 失败 0）→ 发送记录显示"发送成功"；动作记录 开始 / 发出 / 完成三条齐全。这条测试任务（id 1）留在 `logs/automation.db` 的记录里 |
+| AI"测试连接"（12-06，修复 8.6 之后） | 用用户保存的真实配置（智谱 / GLM-4.7-Flash）：单独的网关进程上接口回 200（3.5 秒）；只检测模式的客户端连上去实际点按钮，界面显示"连接正常，模型回复：收到"。模型那边偶尔回 429（访问量过大），界面如实显示原因 |
+| AI 限流重试（12-06，见 8.7） | 真实配置连调 10 轮：6 轮遇到 429（都是 0.2 秒返回），全部重试后成功，最长一轮 56.6 秒；单独的网关进程上接口 200；界面上点两轮，先显示等待提示、再显示"连接正常，模型回复：收到"（15.4 秒 / 44.2 秒），全程停在自动回复页 |
+
+验收脚本的用法写在 `client/tests/accept_pages.mjs` 开头：用
+`WXHOOK_CLIENT_PORT=8876 WXHOOK_CLIENT_NO_SPAWN=1 node_modules/electron/dist/electron.exe --disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion . --remote-debugging-port=9333 --remote-allow-origins=*`
+起客户端，再 `node tests/accept_pages.mjs [pages|outdated] [页面名…]`。断言全部是"从页面读到的事实"（DOM 文本、几何尺寸、行数），不依赖截图；故意触发的失败请求（404 / 400 / 502）登记后与实际收到的逐条比对。
+
+**界面驱动的测试必须带上面两个 Chromium 启动参数**：客户端窗口被别的窗口完全挡住时，Chromium 把页面判成 `hidden`、暂停动画帧，Element Plus 弹窗的开合靠动画帧，会卡在关闭动画的中途（12-05 实测：`dialog-fade-leave-active` 不结束，点"取消"也关不掉，页面没有报错）。用户点得到按钮时窗口必然可见，所以日常使用不受影响；只是脚本驱动时窗口常被挡住。
+
+**用户自己的客户端开着的时候怎么验证**（12-06 踩过）：验证实例要另起炉灶，否则两件事会出问题——① 撞上单实例锁，验证实例直接退出；② 重新构建 `out/` 会把用户那个实例还要加载的文件换掉（主界面和各页面是按文件名懒加载的），它点"立即开始"时就进不了主界面。做法（命令见 `client/tests/cdp.mjs` 开头）：构建到单独目录（`electron-vite build --outDir .verify-out`），用 `.verify-out/main/index.js` 启动并设 `WXHOOK_CLIENT_USER_DATA`。同一个仓库里同时有别的会话在工作时同理：各用各的假网关端口和调试端口（用 `WXHOOK_CLIENT_PORT` / `WXHOOK_DEBUG_PORT` 传），不要按端口去结束不是自己起的进程。
+
+**还没做的验证（会发真实消息，用户选择暂不做）**：关键词触发自动回复（要另一个账号发消息进来）、掉线通知发到真实的群机器人。目前验证到"判定逻辑 + 假客户端发送"这一层。
+
+### 8.4 修正：收到的消息会话取错字段（`client.py::parse_hook_message`）
+- **现象**：消息面板里所有收到的消息"来源"都是同一个人（自己），群消息显示成单聊。
+- **原因**：原代码对收到的消息取 `to`（`MessageInfo+0x38`）当会话。实测 107 条：`+0x18(from)` 才是发消息的一方——别人发来的消息 `from` = 会话（群 ID 或对方 wxid）、`to` = 自己；自己在手机上发出、同步到电脑的 8 条则 `from` = 自己、`to` = 对方。
+- **影响**（修复前）：所有收到的消息 `username` = 自己、`is_group` 恒为 false → 白 / 黑名单匹配不上、AI 上下文把所有会话混在一起、`/api/image?to=` 传错会话、自己从手机发的关键词也会触发自动回复。
+- **修法**：收到的消息按"不是自己的那一方"取会话（群 ID 优先）；`from` 或 `sender` 是自己的，`direction` 改记为 `out`。本机发出的消息仍取 wrapper 的 `talker`。
+- 测试：`tests/test_hook_message.py` 7 条；真实环境复验通过。
+- `gateway.js` 里 MessageInfo 的注释（"+0x18 发送人 +0x38 会话"）描述的是发送路径；同步路径的语义以 3.2 的补充说明为准。hook 代码本身没有动。
+
+### 8.5 已知限制
+- 最近消息只从接口服务启动后开始记，不补历史（读库有十几秒延迟且要全量解密）。
+- 本机刚发出的图片在发送瞬间还没有服务器 ID，面板里先显示占位。
+- AI 的 Key、Webhook 地址明文存 `logs/automation.db`；界面所在的来源（`app://wxhook`、`http://localhost:5173`）读得到完整 Key，其它来源只拿到打码后的值。
+- 群聊里开"回复所有群聊"后 AI 会对每条消息回复；"@我才回复"的选项没做。
+- 渲染层整体引入 Element Plus，首屏 JS 约 2.5 MB（本地加载，不影响使用）。
+- 不在本期：安装包（NSIS 等安装器；便携目录 zip 已有，见 8.13）、自动更新、远程访问与鉴权。
+- Windows 11 上新的托盘图标默认收在通知区域的溢出菜单里，要用户自己把它拖出来才能常驻。
+- 首次收进托盘的系统通知（`tray.displayBalloon`）取决于 Windows 的通知设置，自动化里核对不了（只确认了事件 `balloon-show` 在本机会触发）。
+
+### 8.6 修正：AI 请求把请求头和请求体传反（12-06，用户实测"测试连接"时发现）
+- **现象**：网关、连接器都正常，点"测试连接"却报"连不上网关"。
+- **根因**：`AIClient.reply` 调用发送函数时写成了 `self._post(url, headers, body, timeout)`，而 `post_json` 的参数顺序是 `(url, body, headers, timeout)`。请求体（里面有 `messages` 列表）被当成请求头，httpx 抛 `TypeError: Header value must be str or bytes, not list`。**所有 AI 请求**（测试连接和真正的 AI 自动回复）都受影响。
+- **为什么显示成"连不上网关"**：接口没接住这个异常，框架回的是纯文本的 500，而且**不带跨来源响应头**，浏览器按跨来源失败处理，前端只能看到 `Failed to fetch`。
+- **为什么测试没发现**：单测里的假发送函数是照着错误的调用顺序写的，真实的 `post_json` 从头到尾没被走到过。
+- **修法**：
+  - `ai.py`：按 `post_json` 的顺序传参；`http.py` 的 docstring 写明参数顺序。
+  - `tests/fakes.py` 的 `captured` 改成和 `post_json` 同一个签名（请求体在前、请求头在后），相关断言的下标同步调整。
+  - 新增 `tests/test_transports.py`：起一个本地 HTTP 服务当 AI 接口 / 群机器人，走**真实的**发送函数，核对实际收到的路径、请求头、请求体（三种 AI 格式、Webhook、从接口层打进去的整条链路，共 6 条）。
+  - `server.py`：新增纯 ASGI 中间件 `_UnhandledErrors`，没被接住的异常回 JSON 的 500（`{"detail": "网关处理出错（TypeError）：…"}`），并把堆栈打到服务端的输出里。
+  - **中间件的登记顺序不能反**：Starlette 里后登记的在最外层。必须先登记兜底、再登记跨来源中间件，兜底返回的响应才会经过跨来源中间件补上响应头（写反的版本被 `tests/test_server_errors.py` 当场抓住）。
+  - 客户端 `api.ts`：`request()` 和 `errorMessage()` 用同一句"连不上网关"的文案；非 JSON 的错误响应把正文开头带出来。
+- **教训**：注入的假函数只按签名写，等于把调用方的错误一起"实现"了一遍。凡是"调用方 + 可注入的传输函数"，至少要有一条用例走真实传输（打本机回环地址），核对线上实际收到的东西。
+
+### 8.7 AI 接口限流（HTTP 429）自动重试（12-06，用户要求：间隔 3 秒、每条消息最长 120 秒）
+- **策略**（`wxhook/automation/ai.py`，常量 `RETRY_STATUS / RETRY_INTERVAL / RETRY_BUDGET / RETRY_MIN_WINDOW`）：接口回 429 就等 3 秒再请求；从**第一次请求**算起，连同重试，一条消息最多 120 秒。正式的 AI 自动回复和"测试连接"走同一个 `AIClient.reply`，策略相同。其它错误（401、5xx、网络失败）不重试。
+- **120 秒是怎么保证的**：每次请求的超时 = `min(单次上限 60 秒, 剩余时间)`，所以请求本身不会把总时间拖过预算；扣掉 3 秒等待后剩余不足 1 秒（`RETRY_MIN_WINDOW`）就不再重试——那种请求必然超时，只会让模型那边白算一遍。httpx 的超时是"多久收不到数据"而不是总时限，正常情况下一次请求的耗时约等于首字节时间，被这个上限约束住。
+- **放弃时的提示**：`接口限流，已重试 N 次（共 X 秒）：接口限流（HTTP 429）：<接口给的原因>`；如果最后一次是请求超时，则是 `…已重试 N 次…：请求失败：ReadTimeout…`。
+- **连带处理**（`autoreply.py`）：
+  - 等回复可能长达一两分钟，这期间用户关掉 AI 回复 / 总开关、改了回复范围，或者服务要停了（`AutoReply.stop()` 置 `_stopping`）→ 回复**不再发出**，流水账记 `status=skipped`。发出前用 `_ai_allowed(chat)` 重新核对总开关、AI 开关和回复范围。
+  - `AIClient(should_stop=…)`：等待重试的 3 秒里收到停止信号就立刻停手，不再发下一次请求（`Engine.ai_client(cfg, **options)` 把选项透传给 `AIClient`）。
+  - 发生过重试的回复，流水账的 `queued` 条目带 `retries` 次数，用来解释"这条回复为什么慢"。
+- **客户端**："测试连接"的请求超时从 65 秒放宽到 130 秒（`api.ts` 的 `testAi`）；等待期间显示"正在连接…接口限流时会每 3 秒自动重试，最长约 2 分钟"。
+- **真实数据**（智谱 GLM-4.7-Flash，12-06 中午，`tests/temp_ai_probe.py` 探针，已删）：429 都在 0.2 秒返回；**单次成功请求经常要 30～55 秒**（模型负载高），偶尔 4～17 秒。连调 10 轮，6 轮遇到 429，重试 1～3 次后全部成功，最长一轮 56.6 秒。按这个延迟，如果一直限流，120 秒预算会在第 6～7 次请求前后用完。
+- **测试**（共 14 条）：`test_ai.py` 8 条（重试成功、预算用尽、慢请求压缩剩余时间、剩余不足 1 秒不重试、其它错误不重试、重试后的网络错误带上下文、停止信号、测试连接同策略）；`test_autoreply.py` 4 条（流水账记重试次数、等待期间被关掉 / 范围变了 / 服务要停了都不发、预算用尽）；`test_api_automation.py` 1 条（接口层）；`test_transports.py` 1 条（本地 HTTP 服务先回真实的 429 再回 200）。时钟和等待都是注入的，测试不真等。
+- **排查记录**：第一版界面验收里有一轮 140 秒没读到结果。事后能确认的：网关那边的请求已经完成（按代码逻辑不会超过 120 秒，但那一轮没有单独计时）、页面没有重载；推测那一轮的结尾是"限流 + 模型慢"叠加后的超时文案（脚本当时只认成功和 `HTTP 数字` 两种文案）。换成以"按钮停止转圈"为完成信号后复测通过。期间页面路由从自动回复回到了消息页一次，之后在监控路由的复测里没有复现（推测是验证用的窗口弹出时被点了导航），没有找到代码上的触发路径，留个记录。
+
+### 8.8 启动页加"立即开始"、侧边栏顶部改成品牌标识（12-06，用户反馈）
+- **启动流程**：环境检测通过后不再自动往下走，停在启动页显示"环境检测通过"卡片，等用户点**立即开始**（`data-testid="start-now"`）才启动连接器和网关、进入主界面；同一屏有"重新检测"，检测完仍然停在这里。没检测到微信 / 版本不符 / 检测出错这几种引导不受影响（它们本来就不往下走）。
+  - 实现：`stores/startup.ts` 多一个阶段 `env-ok`；`check()` 通过后置为 `env-ok`（原来是直接 `startAll()`）。`StartupView.vue` 在 `env-ok` 显示 `.guide.ok.ready`。之后的流程（`startAll` → starting → ready / nokey…）没变。
+- **侧边栏顶部**：原来是一个和"选中态导航项"同底色（`--primary-container`）、同形状的图标块，只是没有文字，看着像一个点不动的导航项。现在改成品牌标识：实心主色（`--primary`）小方块 + "wxhook" 名称 + 一条分隔线；从 `<nav>` 里移到外面的 `<aside class="rail">`（导航变成里面的 `<nav class="rail-nav">`），没有悬停 / 选中态，鼠标不是手型。
+- **验收脚本同步**（`client/tests/`）：
+  - `cdp.mjs` 新增 `enterWhenReady(page)`：等到出现"立即开始"就替用户点一下，再等到进入主界面或出现引导；新增 `screenshot(page, file, clip)`（给人看样式用，断言仍以 DOM 为准）。
+  - `accept_nospawn.mjs`：启动页只在还没走完时检查——停在启动页（`phase=env-ok`、路由不在主界面）、五项都通过才出按钮、过 2 秒仍不自动往下走、"重新检测"后回到这一屏；新增品牌标识的断言（不在 `nav` 里、`cursor` 不是 `pointer`、带名称和分隔线、底色 `rgb(15, 118, 110)` 和选中项的浅色不同、导航里只有 4 个按钮）。连接器那条改成"显示和实际状态一致"（只检测模式下没有连接器时显示"未运行"也算对）。
+  - `accept_pages.mjs`（含 `outdated`）、`accept_real.mjs`：开头改用 `enterWhenReady`。`accept_pages.mjs` 里任务日期不再写死，按当天算。
+  - 结果：对着假网关，场景一 18/18、四个页面 67/67、旧版引导 9/9。`accept_real.mjs` 只做了语法检查，没有在真实环境重跑（会在真实微信上启动连接器，而用户的 AI 自动回复是开着的）。
+- **顺手修掉的测试脚本问题**：假网关的定时任务相对"今天"生成，断言里写死日期的话隔天就失败。
+
+### 8.9 自绘标题栏（12-06，用户要求：系统自带的控制条和界面不搭）
+- **做法**：Windows / Linux 下 `BrowserWindow({ frame: false })`（`index.ts`）。`thickFrame` 默认保留，所以窗口仍有阴影和圆角、拖到屏幕边缘能分屏、边缘能拉伸、双击拖动区域能最大化——这些还由系统处理，界面只负责划出拖动区域。macOS 走 `titleBarStyle: 'hiddenInset'`，保留系统红绿灯，界面不画自己的按钮。
+- **界面**：
+  - 顶部 36px（`--titlebar-h`）是拖动区域（`-webkit-app-region: drag`）。主界面左边是品牌标识（改成横向的"标志 + wxhook"，占满这一条的高度），页面这一侧是一条空的 `.titleband`；启动页是贴在顶部的 `.startup > .titleband`。
+  - 右上角是 `components/WindowControls.vue`：最小化 / 最大化（最大化后换成还原图标）/ 关闭，各 46×36，`position: fixed`、`z-index: 4000`（盖在弹窗遮罩之上）、`no-drag`。图标是照 Windows 11 样式自己画的细线 SVG。
+  - `AppInfo.frameless` 告诉界面要不要画这些（`renderer/window.ts` 的 `customFrame`，在挂载之前由 `main.ts` 设好）。
+- **主进程接口**（`ipc.ts`，预加载层是 `window.wxhook.window`）：`window:minimize`、`window:toggleMaximize`、`window:isMaximized`、`window:close`，以及最大化状态变化时推送 `window:maximized`（双击标题栏、Win + 方向键、拖到屏幕边缘也会变，界面据此换图标）。
+  - 关闭按钮调的是 `win.close()`，和系统标题栏上的关闭是同一条路径：窗口关闭 → `window-all-closed` → `before-quit` 里结束自己启动的进程。这段逻辑没有改。
+- **顺手改的**：客户端版本号改成读 `client/package.json`（`app.ts` 的 `appVersion()`）。直接用文件路径启动主脚本时 `app.getVersion()` 给的是 Electron 自己的版本（"关于"里显示成 45.6.1）。
+- **验证**（`tests/accept_window.mjs`，13 条）：按钮位置（贴右上角、从左到右）、顶部和品牌标识是拖动区域、按钮不是；悬停样式；点最大化 → 系统报告已最大化、按钮变"还原"、再点还原到原大小；点最小化 → 系统报告已最小化 → 恢复后界面还在；点关闭 → 客户端退出。窗口的最小化 / 最大化状态是问操作系统得到的（`tests/winstate.ps1`，pwsh 7 执行；Electron 的调试协议没有查窗口状态的命令，那是 Chrome 才有的），不只看界面自己的说法。
+  - 拖动窗口、双击最大化、贴边分屏需要真实的鼠标拖动，会抢用户正在用的鼠标，没有做自动化；依据是拖动区域是 Electron 的标准机制、`app-region: drag` 已在页面里核对到。
+  - 没有在真实环境（会启动连接器）重跑关闭路径，原因同 8.8。
+- **取舍**：最大化按钮上悬停不会再弹出 Windows 11 的分屏布局菜单（那是系统画按钮时才有的），贴边分屏和 `Win + 方向键`不受影响。
+- **并行会话**：做的过程中另一个会话也在调这几个按钮的悬停样式（`app.css` 的 `.win-btn:hover`，改成了更明显的浅色底），并在 `accept_window.mjs` 里加了悬停断言；两边都在上面的 13 条里一起验过。
+
+### 8.10 弹窗居中与内部滚动、全局滚动条（12-06，用户要求）
+- **改动前的实际情况**（`tests/accept_dialogs.mjs` 跑改动前的构建，同一套断言只过 6/33）：Element Plus 的弹窗上边距固定 15vh（不居中），高度随内容一直长，超高了由弹窗外面整层遮罩滚动。在默认窗口（1280×800）下"新建定时消息"高 782px、顶部在 120px，底部到了 902px——**"创建任务"按钮在窗口外**；"选择联系人"底部 811px，也超了。滚动条是系统默认的，本机宽 15px。
+- **弹窗**（`app.css` 末尾）：`.el-overlay-dialog` 改成 flex 居中（上下各留 24px）；`.el-dialog` 改成纵向 flex、`margin: 0`、`max-height: calc(100vh - 48px)`；标题和底部 `flex: none`，`.el-dialog__body { flex: 1 1 auto; min-height: 0; overflow: auto }`——内容超高时只在弹窗内部滚动。全局生效，不用逐个弹窗加属性。
+  - 带列表的两个弹窗（选择联系人、发送记录）把内容区也做成纵向 flex：搜索框 / 分页不收缩，列表 `flex: 0 1 auto; min-height: 120px; max-height: 400px`——空间不够时列表先收缩、在自己内部滚动。
+  - 确认框（ElMessageBox）本身已垂直居中，只加了高度上限和消息区滚动。
+- **滚动条**（`app.css` 末尾）：`::-webkit-scrollbar` 占位 8px，滑块用 `border: 2px solid transparent; background-clip: padding-box` 做成 4px 的圆角细线，轨道透明，去掉箭头按钮。平时滑块透明，`*:hover::-webkit-scrollbar-thumb` 在指针位于可滚动元素上时显示（浅灰），滑块自己被悬停 / 拖动时更深。Element Plus 自带的 `el-scrollbar`（下拉面板、日期面板）同样处理。
+- **踩到的坑**：只写 `*:hover::-webkit-scrollbar-thumb` **不生效**——Chromium 不会因为元素进入 / 离开 `:hover` 就重新计算它滚动条的样式（只有滚动条自己被鼠标碰到、或元素自身的样式变了才会）。表现是：鼠标从内容区移进来滑块不出现，直接放到滑块上才出现，移开也不消失；滚动一下也只是按旧样式重画。**解法**：声明一个不继承的自定义属性，并让 `:hover` 改它的值：
+  ```css
+  @property --wx-hovered { syntax: '<number>'; inherits: false; initial-value: 0; }
+  :hover { --wx-hovered: 1; }
+  ```
+  这样处于悬停状态的元素（及其祖先链）自身有样式变化，滚动条跟着重算；不继承，所以不会连带子元素重算。
+- **验收**（`tests/accept_dialogs.mjs`，36 条）：四个弹窗 + 一个嵌套的 + 确认框，在正常窗口和最小窗口（980×640，用 `tests/winstate.ps1 -Width -Height` 真改窗口大小）下各量一遍：垂直 / 水平居中（偏差 ≤ 2px）、整个弹窗在窗口内且外层遮罩不可滚动、超高时内容区滚动且标题和底部按钮位置不变（滚到底再量一次）、列表高度 ≤ 400px。滚动条：占位宽度 8px；用截图取滑块位置的像素，鼠标不在时和背景同色、移到表格上变成浅灰、再移开恢复。
+  - 悬停用的是调试协议的合成鼠标事件（`moveMouse`），不动用户真实的鼠标。
+  - 其余场景回归：23/23、67/67、9/9、13/13。
+
+### 8.11 程序图标、关窗口收进托盘（12-06，用户要求：机器人简约风图标，替换 Electron 默认图标；关闭不退出、收进托盘，托盘右键可退出且要确认）
+- **图标**：图样只有一个来源 `client/src/shared/robot-icon.mjs`（青绿渐变圆角方砖 + 白色机器人头：天线、两只眼睛、一张小嘴）。两种画法：`full` 带天线和嘴（48px 及以上），`compact` 只有头和眼睛、头放大（小尺寸下看得清）。
+  - 位图：`corepack pnpm icons`（`scripts/make-icons.mjs`，用 Electron 的离屏窗口栅格化）输出到 `client/build/`——`icon.ico`（16 / 24 / 32 用简笔画法，48 / 64 / 128 / 256 用完整画法，每档直接放 PNG）、`icon.png`（512）、`tray-icon.png` 及 `@1.5x`～`@4x`。`corepack pnpm icons -- --preview <目录>` 另存放大 8 倍的预览图。**生成的文件要进仓库**（`.gitignore` 里放行了 `!client/build/`）。
+  - 界面里的图标（`components/BrandMark.vue`：启动页 56px 完整画法，侧边栏 22px 简笔画法）是同一个函数现画的 SVG，位图文件缺了也照常显示。
+  - 窗口图标 `BrowserWindow({ icon: build/icon.ico })`，Windows 按显示位置各取一档（用 `WM_GETICON` 取出来核对过：16px 和 32px 都是简笔画法，不是把大图硬缩小的）；`app.setAppUserModelId('com.wxhook.client')`，任务栏和系统通知靠它认程序。
+- **托盘与关闭**（`index.ts`、`tray.ts`、纯逻辑 `lifecycle.ts`）：
+  - 关窗口 ≠ 退出：点关闭（或 Alt+F4）时 `close` 事件被拦下、`win.hide()`，程序继续在后台运行。把窗口找回来的三条路：托盘左键单击、托盘右键"打开主界面"、**再启动一次客户端**（撞上单实例锁 → `second-instance`）。
+  - 托盘右键"退出"：先把窗口显示出来，再请界面弹确认框（`app:request-quit`，和界面上其它确认框一个样式），确定后才 `app.quit()`（退出前照旧只结束自己启动的进程）。
+  - 兜底：界面 3 秒内没应答（页面还没加载好、渲染进程卡死）就改用系统的确认框。请求带编号，界面应答时编号对不上（已经兜底过了）就不再弹——不然页面缓过来后会在系统确认框后面再补一个。
+  - 退出流程开始后（`before-quit`）窗口的关闭一律放行，否则窗口关不掉、退出走不完；Windows 关机注销（窗口的 `session-end`）同理。
+  - 托盘创建失败（图标文件读不到）：`AppInfo.tray = false`，关闭就是退出，日志写明原因。
+- **踩到的坑**：
+  - Electron 离屏窗口有最小尺寸，`setContentSize(16, 16)` 不生效，小图被画在大画布的左上角。做法：画布固定 512，`capturePage({ x: 0, y: 0, width: size, height: size })` 只截目标区域。
+  - **svg 是行内元素，会跟着文字基线摆放**：直接放进 `<body>` 时 16px 的图整体下移 3px（顶部空 3 行、底部被截掉），32px 下移 1px，大尺寸看不出来。看放大预览时把顶部那几行透明当成了留白，没发现；直到用 `WM_GETICON` 把窗口实际持有的小图标取出来逐像素看才抓到。修法：栅格化时给 svg 加 `display: block`；生成器加了断言——四边透明留白上下、左右必须一致（差超过 1 行直接报错）。把 `display: block` 去掉做过变异验证：16px 那档报"图形没有摆正（上 3 / 下 0）"，不写任何文件。
+  - `nativeImage.createFromPath('tray-icon.png')` 会自动带上同目录的 `@1.5x / @2x / @3x / @4x`（实测 `getScaleFactors()` 是 `[1, 2, 3, 4, 1.5]`），不用自己 `addRepresentation`。
+  - Electron 45 的类型里 `app` 没有 `session-end`，要用窗口的 `win.on('session-end')`。
+  - Win11 上新的托盘图标默认收在溢出菜单里，自动化里读不到；改用两条旁证——主进程报告 `tray=true`，进程里有托盘图标的宿主窗口 `Electron_NotifyIconHostWindow`。
+  - 模拟"界面卡住"不能用调试器的 `Debugger.pause`：实测暂停后页面不再跑定时器和微任务，但主进程发来的 IPC 照样被处理、照样应答。用一段 8 秒的死循环占住主线程才是真的卡住。
+- **验收**：
+  - `tests/lifecycle.test.ts` 6 条：有托盘时关闭是收起、没有托盘时是退出、退出流程开始后放行、第一次收起才提示、托盘菜单两项各连到对应动作。
+  - `tests/accept_tray.mjs` 14 条：启动页 / 侧边栏的图标（尺寸、完整或简笔画法、渐变填充、外层没有色块）；窗口实际持有的图标（`tests/winicon.ps1` 用 `WM_GETICON` 取，核对尺寸和取样点颜色）；点关闭 → 操作系统报告窗口不可见、页面还连得上、停在原来那一页；再启动一个实例 → 它立刻退出、原窗口回到屏幕上；托盘"退出" → 界面里的确认框（居中、文案、按钮），取消不退出；窗口收在托盘里时选"退出" → 窗口先回来再弹框；页面卡住 → 系统的确认框（标题一致），点取消后页面缓过来不再补弹；最后确定退出。
+    - 托盘菜单是系统的菜单，自动化里点不到：客户端带 `WXHOOK_CLIENT_DEBUG_HOOKS=1` 和 `--inspect=9229` 启动，脚本经主进程的调试端口调用菜单背后的同一个动作（`requestQuit`）。菜单本身的点击要手测。
+  - `tests/accept_tray_missing.mjs` 3 条：把 `build/` 临时改名后启动——界面里的图标照常显示，`tray=false`，关闭按钮的提示不再提托盘，点关闭直接退出。
+  - 其余场景回归：23/23、67/67、9/9、14/14、36/36（弹窗场景连跑三遍）。
+  - 顺手修掉的两处验收脚本问题：`accept_dialogs.mjs` 写死了点 1 号任务的"取消"，而 `accept_pages.mjs` 跑过之后它已经是"已取消"（改成挑任意一个还能取消的任务）；滚动条悬停检查盯着固定的一点取像素，假网关每 5 秒推一条消息、表格一重排滑块就挪开（改成沿滚动条中线取一串点的最小值）。
+  - 没有在真实环境（会启动连接器）重跑，原因同 8.8。
+
+### 8.12 窗口按钮点不动：整个顶栏被系统当成标题栏拖动区（12-06，用户报告"最小化、关闭点击无效，三个按钮都没有悬停"）
+- **现象**：真实鼠标点最小化 / 最大化 / 关闭都没有任何效果，三个按钮也没有悬停样式。自绘标题栏（8.9）上线后一直如此。
+- **根因**：Chromium 收集 `-webkit-app-region` 可拖动区域时，**漏掉了 `position: fixed` 这类合成层里元素的 `no-drag`**。右上角的 `.win-controls` 是 `position: fixed`，它的 `no-drag` 没进区域映射 → 系统命中测试（`WM_NCHITTEST`）把整条顶栏（含三个按钮的位置）都判成 `HTCAPTION`：真实点击被当成"开始拖动窗口"，根本不进页面——没有悬停、没有点击。
+- **为什么验收一直是绿的**：调试协议（CDP）的合成输入（`Input.dispatchMouseEvent`、DOM `.click()`）都**绕过系统命中测试**，直插渲染层。当时 8.9 的"点最大化 → 系统报告已最大化"用的全是合成点击，所以 13 条全过。教训：凡是 `app-region` / 系统命中测试相关的东西，DOM 断言和合成点击都可能测不到，必须直接问操作系统。
+- **修法**：在顶栏（`.titleband`）里加一块普通文档流的 `<span class="win-controls-zone">`（`position: absolute; right: 0`，宽 = 三个按钮，高 = 100%，`no-drag`）——同一个映射里就有了按钮区域的"洞"，系统命中测试把按钮区域还给页面；按钮本身仍是 fixed + z-index 4000，页面点击还是落在按钮上。两条视图（主界面 / 启动页）都加了。验证：`WM_NCHITTEST` 探针显示三个按钮位置 HTCAPTION → HTCLIENT，顶栏其余部分仍是 HTCAPTION（拖动不受影响）。
+- **排查记录**（过程中的弯路，留档）：
+  - 一度怀疑"最大化之后输入映射错位"：在最大化状态下用 CDP 输入点到最小化按钮，悬停链解析到了窗口底部的状态栏（Y 坐标像是被翻转到 1032−18）。这条路无法稳定复现（多路径多轮只出现过一次），与上面的确定性根因是两回事；修复后各种顺序的真实点击（普通、最大化、最小化恢复循环）都稳定通过，先按"偶发的上游输入映射竞态"记录，不再追。模拟"页面卡住"时也确认过：`Debugger.pause` 暂停页面后主进程发来的 IPC 照样被处理，不能用来模拟界面不应答（8.11 用的死循环才是）。
+  - 修复手段试过 `webContents.invalidate`、`focus`、hide+show、边界 1px 抖动、渲染层闪改 `app-region`、重排——对 HTCAPTION 全部无效（区域映射的内容没错，错在收集时就没算上 fixed 层），只有"在普通文档流里补 no-drag"有效。
+  - 假网关在 Windows 上重复绑定同一端口（Python 的 `SO_REUSEADDR`）会让两个网关同时 LISTEN，杀进程要按端口把 PID 收集干净，不然客户端连到旧网关、种子数据早被实时推送挤光。
+- **验收补强**（`client/tests/`）：
+  - 新增 `httest.ps1` + `cdp.mjs` 的 `hitTests(page, points)`：直接问操作系统一批点的命中分类。`accept_window.mjs` 新增断言：三个按钮的位置是 HTCLIENT、顶栏其余部分是 HTCAPTION。
+  - 新增 `native_click.ps1`（真实鼠标点击，会短暂占用真实光标，保存并恢复光标位置）：`accept_window.mjs` 在 `WXHOOK_NATIVE_INPUT=1` 时用真实鼠标走一遍 最小化 → 双击顶栏最大化 → 点"还原"。从后台脚本发起点击要先敲一下 ALT 再 `SetForegroundWindow`，否则第一次点击只用于激活窗口（被吞），表现为偶发失效。
+  - 该场景现有 18 条：位置 / 拖动区域 / 悬停样式 / 最大化还原 / 最小化恢复 / 系统命中测试 /（可选）真实鼠标端到端 / 关闭收进托盘后退出。
+- **结果**：`WXHOOK_NATIVE_INPUT=1` 下窗口场景 18/18；其余场景回归 23/23、67/67、36/36、14/14、3/3；typecheck、Vitest 47 条全过。
+
+### 8.13 发布打包：客户端 + 网关 + 连接器全部打成 exe（12-06，用户要发 releases）
+- **产物**（`client/dist/`）：`wxhook-v<版本>-win64.zip`（0.1.0 为 285MB），解压即用的便携目录：`wxhook.exe`（客户端）+ `resources/bin/` 三个命令行 exe（`wxhook-server.exe` 网关、`wxhook-gateway.exe` 连接器、`wxhook-envcheck.exe` 环境检测，共享一份 PyInstaller `_internal`）+ `使用说明.txt`。没有安装包：数据（`logs/`）写在解压目录，别放进 Program Files。
+- **一条命令**：`.venv\Scripts\python.exe scripts\build_release.py`（`--skip-tool` / `--skip-client` / `--skip-zip` 分步跳过）。步骤：PyInstaller（spec：`packaging/wxhook-tool.spec`，MERGE 把三个入口的公共依赖去重成一份 `_internal`）→ electron-builder（`client/electron-builder.yml`，目录版 `--dir`，PyInstaller 产物经 extraResources 进 `resources/bin/`）→ 组装 zip（版本号取自 `client/package.json`）。
+- **打包模式的客户端**（`client/src/main/`）：`app.ts` 的 `findToolDir()` 在 `resources/bin` 里找到三个 exe（环境变量 `WXHOOK_TOOL_DIR` 可覆盖，开发机可用 PyInstaller 产物目录直接测打包模式）就进入打包模式——`procs.ts` 拉起 `wxhook-server.exe` / `wxhook-gateway.exe`（参数与源码模式一致，去掉脚本路径前缀）、`envcheck.ts` 跑 `wxhook-envcheck.exe`；子进程以 `WXHOOK_APP_DIR=<客户端 exe 所在目录>` 收到数据目录，`logs/`（automation.db、send_queue.db、gateway_status.txt）全部落在便携目录。开发模式（venv 的 python）路径不变。进程识别同步扩展：连接器除了 `research/gateway.py` 命令行特征也认 `wxhook-gateway.exe` 镜像名；`replaceServer` 可安全结束的监听进程也认 `wxhook-server.exe`。
+- **Python 侧的最小改动**（两处，均向后兼容）：`wxhook/server.py` 与 `research/gateway.py` 的 `ROOT` 支持 `WXHOOK_APP_DIR` 环境变量（数据目录）；gateway.js 路径在冻结态取 `sys._MEIPASS` 下的 `research/gateway.js`（`WXHOOK_JS` 始终可覆盖）。
+- **依赖分布**（spec 里的 excludes 依据）：`frida` 只有连接器用；`av`（图片转码）只有网关链路用；`uiautomation` 是 `wxenv` 顶层导入所以三处都有（它自己对 `wmi` 是延迟导入，缺失可接受）。三 exe 共享后 `_internal` 332MB（frida + ffmpeg + Electron 无关），zip 285MB。
+- **踩到的坑**（都在 `scripts/build_release.py` 里修掉了）：
+  - **electron-builder 会把上一次的旧 `out/` 原样打进包**——它不构建，只收集。第一版脚本漏了 `pnpm run build`，打出来的客户端还是旧代码（打包模式没生效，E2E 里客户端退回用 venv python 起服务，任务列表里根本没有 wxhook-server.exe，靠这个现象抓出来的）。脚本已改成先 `pnpm run build` 再 electron-builder。
+  - `corepack` / `pnpm` 在 Windows 是 `.cmd` 垫片，Python 的 `subprocess` 按名字找不到（只补 `.exe`）：解析 `shutil.which()` 全路径并经 `cmd /c` 调用。
+  - `.venv` 是 uv 建的、没有 pip 模块：装 PyInstaller 走 `uv pip install --python .venv\Scripts\python.exe`。
+  - pnpm 11 的构建脚本许可在 `client/pnpm-workspace.yaml` 的 `allowBuilds`（package.json 的 `pnpm` 字段不再读取）；electron-builder 的传递依赖 `electron-winstaller` 用不到，显式 `false`，否则 `pnpm install` 以非零退出。
+  - `Path.with_suffix('.zip')` 会把 `wxhook-v0.1.0-win64` 里的 `.0-win64` 当后缀替换掉（产物名变成 wxhook-v0.1.zip）：zip 名用字符串拼接。
+  - electron-builder 默认把生产依赖拷进 `resources/app/node_modules`（78MB，运行时用不到——依赖都已被 vite 打进 out/）：`files` 里 `!node_modules/**`。`asar` 必须关：应用用自定义协议从磁盘读 `out/renderer`。Electron 二进制复用本地已装的（`electronDist: node_modules/electron/dist`），rcedit 等辅助二进制走 npmmirror（环境变量在脚本里设）。
+  - 客户端 exe 图标：electron-builder 用 `build/icon.ico` 写进 exe（`ExtractAssociatedIcon` 核对过是机器人）；窗口/托盘图标本来就是自己的。
+- **验证记录**：envcheck exe 真机跑通（JSON 与 venv 版一致）；server exe 冒烟（24 个接口、`/docs` 200、`logs/` 落在 `WXHOOK_APP_DIR`）；gateway exe **没有运行过**（会注入微信；只核对了构建警告里没有 frida 缺失）；打包 exe 上 accept_nospawn 23/23（app:// 协议、图标、托盘、命中测试）；拉起链路 E2E（连接器用 wxhook-envcheck.exe 冒充，避免双 hook）：打包版环境检测 ✓ → 网关 exe 由客户端拉起并在 8765 服务 ✓ → 替身按预期退出 ✓ → 退出客户端后端口释放、无进程残留 ✓、`logs/` 在便携目录 ✓；dev 模式回归 23/23、18/18（含真实鼠标）。
+- **发布前建议**：第一次真实使用（连接器 exe 附加微信）留给发布者在实机点一遍"立即开始"确认；exe 无签名，Windows SmartScreen 会拦一次（"仍要运行"），杀软可能误报——README 注意事项里已有提示。
